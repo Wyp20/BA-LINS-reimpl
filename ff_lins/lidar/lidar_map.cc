@@ -664,6 +664,12 @@ void LidarMap::buildSamePlaneAssociations() {
                 }
                 assoc->unit_normal  = n_w;
                 assoc->norm_inverse = d_w;
+                // Drop near-horizontal BA planes: they do not constrain yaw and,
+                // with fixed-world (n,d), biased d injects large z drift (seen in
+                // hybrid full-run dz≈7 m). Pairwise still uses ground features.
+                if (std::abs(n_w.z()) > 0.7) {
+                    assoc->valid = false;
+                }
             }
             associations[k] = assoc;
         }
