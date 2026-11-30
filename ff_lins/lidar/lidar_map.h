@@ -127,6 +127,9 @@ private:
 
     // 关键帧选择最小旋转角度 (default 10° matches FF-LINS; overridable via yaml)
     double minimum_keyframe_rotation_{10 * D2R};
+    // Optional: denser KF rotation only while |ω| is high (BA multi-KF FOV at turns).
+    double ba_kf_rot_omega_thresh_{0.0};     // rad/s; 0 = disabled
+    double ba_kf_rot_high_omega_deg_{5.0};   // deg when |ω| ≥ thresh
     // 关键帧选择最长时间间隔
     const double MAXIMUM_KEYFRAME_INTERVAL = 0.5 * 0.95; // 0.5 s
 

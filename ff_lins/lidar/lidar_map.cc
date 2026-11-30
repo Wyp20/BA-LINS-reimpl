@@ -110,6 +110,12 @@ LidarMap::LidarMap(const string &configfile, const string &outputpath) {
         minimum_keyframe_rotation_ =
             config["lidar"]["minimum_keyframe_rotation_deg"].as<double>() * D2R;
     }
+    if (config["lidar"]["ba_kf_rot_omega_thresh"]) {
+        ba_kf_rot_omega_thresh_ = config["lidar"]["ba_kf_rot_omega_thresh"].as<double>();
+    }
+    if (config["lidar"]["ba_kf_rot_high_omega_deg"]) {
+        ba_kf_rot_high_omega_deg_ = config["lidar"]["ba_kf_rot_high_omega_deg"].as<double>();
+    }
     point_filter_num_ = config["lidar"]["point_filter_num"].as<int>();
     is_save_pointcloud_           = config["lidar"]["is_save_pointcloud"].as<bool>();
     if (is_save_pointcloud_) {
@@ -142,9 +148,13 @@ bool LidarMap::keyframeSelection(LidarFrame::Ptr frame) {
     Eigen::AngleAxisd angleaxis(frame->pose().R.transpose() * last_keyframe->pose().R);
     stat_keyframe_rotation_ = fabs(angleaxis.angle());
 
+    double rot_thresh = minimum_keyframe_rotation_;
+    if (ba_kf_rot_omega_thresh_ > 0.0 && frame->angularVelocity().norm() >= ba_kf_rot_omega_thresh_) {
+        rot_thresh = ba_kf_rot_high_omega_deg_ * D2R;
+    }
     if ((stat_keyframe_interval_ > MAXIMUM_KEYFRAME_INTERVAL) ||
         (stat_keyframe_translation_ > minimum_keyframe_translation_) ||
-        (stat_keyframe_rotation_ > minimum_keyframe_rotation_)) {
+        (stat_keyframe_rotation_ > rot_thresh)) {
 
         // 设置为关键帧, 附加帧清零
         frame->setKeyFrame();

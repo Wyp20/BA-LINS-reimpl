@@ -51,8 +51,12 @@ lidar:
     plane_estimation_threshold: 0.1
     is_save_pointcloud: false
     minimum_keyframe_translation: 0.4
-    # FF default 10°; BA multi-KF F2F needs denser KFs so window FOV overlaps at turns.
-    minimum_keyframe_rotation_deg: 5.0
+    # FF default 10°. Always-on or ω-gated 5° restores turn F2F/yaw on 120s but
+    # full-bag e2e regresses (~13–14 m). Keep 10° for Table-II e2e tip.
+    minimum_keyframe_rotation_deg: 10.0
+    # ba_kf_rot_omega_thresh: 0.5
+    # ba_kf_rot_high_omega_deg: 5.0
+
 
     q_b_l: [1, 0, 0, 0]
     t_b_l: [0.04165, -0.02326, 0.0284]
