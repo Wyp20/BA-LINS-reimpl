@@ -66,6 +66,9 @@ Optimizer::Optimizer(const string &configfile, std::shared_ptr<IntegrationParame
     optimize_estimate_lidar_extrinsic_ = config["optimizer"]["optimize_estimate_lidar_extrinsic"].as<bool>();
     optimize_estimate_lidar_td_        = config["optimizer"]["optimize_estimate_lidar_td"].as<bool>();
     optimize_lidar_extrinsic_accurate_ = config["optimizer"]["optimize_lidar_extrinsic_accurate"].as<bool>();
+    if (config["optimizer"]["ba_extrinsic_freeze_time"]) {
+        ba_extrinsic_freeze_time_ = config["optimizer"]["ba_extrinsic_freeze_time"].as<double>();
+    }
 
     gb_prior_std_ = config["imu"]["gb_prior_std"].as<double>() * D2R / 3600.0;
     ab_prior_std_ = config["imu"]["ab_prior_std"].as<double>() * 1.0e-5;
@@ -535,17 +538,32 @@ void Optimizer::addLidarParameters(ceres::Problem &problem) {
     // 外参参数化
     ceres::Manifold *manifold = new PoseManifold();
     problem.AddParameterBlock(extrinsic_b_l_, 7, manifold);
-    if (!optimize_estimate_lidar_extrinsic_ || !lidar_map_->isWindowFull()) {
+    if (ba_extrinsic_t0_ < 0.0 && !lidar_map_->keyframes().empty()) {
+        ba_extrinsic_t0_ = lidar_map_->keyframes().front()->stamp();
+    }
+    const double now =
+        lidar_map_->keyframes().empty() ? 0.0 : lidar_map_->keyframes().back()->stamp();
+    const bool freeze_after_turn =
+        (ba_extrinsic_freeze_time_ > 0.0) && (ba_extrinsic_t0_ >= 0.0) &&
+        ((now - ba_extrinsic_t0_) >= ba_extrinsic_freeze_time_);
+    if (!optimize_estimate_lidar_extrinsic_ || !lidar_map_->isWindowFull() || freeze_after_turn) {
         problem.SetParameterBlockConstant(extrinsic_b_l_);
     }
 
     // 时间偏移
     problem.AddParameterBlock(&extrinsic_b_l_[7], 1);
-    if (!optimize_estimate_lidar_td_ || !lidar_map_->isWindowFull()) {
+    if (!optimize_estimate_lidar_td_ || !lidar_map_->isWindowFull() || freeze_after_turn) {
         problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
     } else {
         if (lidar_map_->keyframes().back()->velocity().norm() < MINIMUM_SPEED_ESTIMATE_LIDAR_TD) {
             problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
+        }
+    }
+    if (freeze_after_turn && optimize_estimate_lidar_extrinsic_) {
+        static bool logged = false;
+        if (!logged) {
+            LOGI << "BA extrinsic/td frozen after " << ba_extrinsic_freeze_time_ << " s";
+            logged = true;
         }
     }
 }

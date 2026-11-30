@@ -112,6 +112,10 @@ private:
 
     // 估计参数
     double extrinsic_b_l_[8]{0};
+    // Freeze extrinsic/td after this many seconds from first optimize (0=never).
+    // Lets χ²+online ext fix the t≈48–50s yaw step, then stops late Z walk.
+    double ba_extrinsic_freeze_time_{0.0};
+    double ba_extrinsic_t0_{-1.0};
 
     // 先验
     bool is_use_prior_{false};
