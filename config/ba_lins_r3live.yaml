@@ -1,0 +1,51 @@
+# BA-LINS configuration for R3LIVE (Livox Avia + BMI088)
+
+outputpath: "/data/r3live/hku_main_building/ba_lins_output"
+is_make_outputdir: true
+
+is_use_visualization: false
+
+imu:
+    imudatarate: 200
+
+    arw: 0.5
+    vrw: 1.0
+    gbstd: 50
+    abstd: 100
+    corrtime: 1.0
+
+    gb_prior_std: 1500
+    ab_prior_std: 15000
+
+optimizer:
+    optimize_point_to_plane_std: 0.1
+    optimize_window_size: 10
+
+    # BA-LINS options
+    use_lidar_ba: true
+    use_pairwise_lidar_factor: false
+    ba_min_adaptive_std: 0.01
+
+    optimize_estimate_lidar_extrinsic: true
+    optimize_estimate_lidar_td: true
+    optimize_lidar_extrinsic_accurate: false
+
+lidar:
+    lidar_type: 1 # Livox
+
+    scan_line: 6
+    point_filter_num: 10
+    nearest_distance: 1
+    farthest_distance: 250.0
+    frame_rate: 10
+
+    downsample_size: 0.5
+    plane_estimation_threshold: 0.1
+    is_save_pointcloud: false
+    minimum_keyframe_translation: 0.4
+
+    # R3LIVE / Livox Avia default extrinsic (same as FF-LINS r3live config)
+    q_b_l: [1, 0, 0, 0]
+    t_b_l: [0.04165, -0.02326, 0.0284]
+
+    td_b_l: 0.0

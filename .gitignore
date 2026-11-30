@@ -1,0 +1,9 @@
+build/
+devel/
+install/
+*.pcd
+*.bag
+.vscode/
+.idea/
+*.user
+CMakeLists.txt.user

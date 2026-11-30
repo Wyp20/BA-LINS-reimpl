@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<package format="2">
+    <name>ba_lins</name>
+    <version>1.0.0</version>
+    <description>
+        BA-LINS: Frame-to-Frame Bundle Adjustment for LiDAR-Inertial Navigation.
+        Built on the improved FF-LINS codebase (Wyp20/LIO), following arXiv:2401.11491.
+    </description>
+
+    <license>GPLv3</license>
+
+    <maintainer email="yapengw_wang@huace.cn">Wyp20</maintainer>
+    <author email="thl@whu.edu.cn">Hailiang Tang (FF-LINS / BA-LINS paper)</author>
+
+    <buildtool_depend>catkin</buildtool_depend>
+
+    <depend>roscpp</depend>
+    <depend>std_msgs</depend>
+    <depend>sensor_msgs</depend>
+    <depend>nav_msgs</depend>
+    <depend>geometry_msgs</depend>
+    <depend>pcl_conversions</depend>
+    <depend>rosbag</depend>
+    <depend>tf2_ros</depend>
+    <depend>livox_ros_driver</depend>
+</package>
