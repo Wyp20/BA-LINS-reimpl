@@ -176,6 +176,18 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
 
     // 第二次优化
     {
+        // When χ² thins BA heavily (sharp-turn floor leftovers), freeze extrinsic/td
+        // for the 2nd LM only — no restore (that undid yaw), no soft Z prior (that
+        // blew full-bag XY/e2e). Poses from 1st LM keep yaw; Z clamp is a backstop.
+        const int ba_remaining = ba_total - ba_removed;
+        const bool thin_ba = (ba_total > 0) && (ba_remaining < 160);
+        if (thin_ba && optimize_estimate_lidar_extrinsic_) {
+            problem.SetParameterBlockConstant(extrinsic_b_l_);
+            problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
+            LOGI << "Freeze extrinsic/td for 2nd optimize (ba_rem=" << ba_remaining << "/" << ba_total
+                 << ")";
+        }
+
         // 第二次迭代次数
         options.max_num_iterations = second_num_iterations;
 
@@ -699,16 +711,6 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
     if (is_use_prior_ && optimize_estimate_lidar_extrinsic_) {
         // 对外参添加先验
         auto pose_factor = new ImuPosePriorFactor(extrinsic_lidar_prior_, extrinsic_lidar_prior_std_);
-        problem.AddResidualBlock(pose_factor, nullptr, extrinsic_b_l_);
-    } else if (optimize_estimate_lidar_extrinsic_ && lidar_map_->useLidarBa() && lidar_map_->isWindowFull()) {
-        // Soft Z-only prior after the one-shot prior expires: pin t_z to CAD while
-        // leaving XY/attitude free (loose std). Stops χ² leftover floor factors
-        // from walking extrinsic Z into world-Z e2e without undoing yaw.
-        double z_prior[7];
-        memcpy(z_prior, extrinsic_b_l_, sizeof(double) * 7);
-        z_prior[2] = extrinsic_calib_z_;
-        double z_std[6] = {1.0, 1.0, 0.02, 1.0, 1.0, 1.0}; // m, rad
-        auto pose_factor = new ImuPosePriorFactor(z_prior, z_std);
         problem.AddResidualBlock(pose_factor, nullptr, extrinsic_b_l_);
     }
 
