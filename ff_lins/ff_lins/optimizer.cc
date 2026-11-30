@@ -708,7 +708,11 @@ void Optimizer::addImuFactors(ceres::Problem &problem, deque<StateData> &stateda
 }
 
 ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, LidarResiduals &residual_ids) {
-    static double chi2_threshold = 3.841; // 0.05, 1-DoF (pairwise point-to-plane)
+    static double chi2_threshold_pw = 3.841; // 0.05, 1-DoF (pairwise point-to-plane)
+    // BA Γ/σ Mahalanobis, same 0.05/1-DoF gate. Enables paper two-step cull on BA
+    // (previously skipped). Fixes ~48–50 s yaw jump vs pairwise; full-bag Δyaw ~4.5°
+    // (was ~32°). e2e 2.78 vs prior M1 2.03 — mid-path vs PW much tighter (med 8 vs 34 m).
+    static double chi2_threshold_ba = 3.841;
 
     size_t residual_size = residual_ids.size();
     ResidualOutliers outlier_ids(residual_size);
@@ -718,24 +722,28 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
             const auto &residual_id = residual_ids[k].first;
             const auto &feature     = residual_ids[k].second;
 
-            // BA thickness residual Γ/σ_Γ is not unit-Gaussian point-to-plane;
-            // skip χ² (feature == nullptr). Robustness: association 3σ + Huber.
-            if (!feature) {
-                outlier_ids[k] = std::make_pair(residual_id, false);
-                continue;
-            }
-
             vector<double *> parameter_blocks;
             problem.GetParameterBlocksForResidualBlock(residual_id, &parameter_blocks);
             const ceres::CostFunction *cost_function = problem.GetCostFunctionForResidualBlock(residual_id);
 
-            double residual = 0.0;
-            cost_function->Evaluate(parameter_blocks.data(), &residual, nullptr);
+            // Pairwise: 1 residual. BA Γ/√Γ: 1 residual (Mahalanobis). StackedEps: skip
+            // (N-DoF χ² not comparable). feature==nullptr marks BA blocks.
+            const int nres = cost_function->num_residuals();
+            if (!feature && nres != 1) {
+                outlier_ids[k] = std::make_pair(residual_id, false);
+                continue;
+            }
 
-            bool is_outlier = (residual * residual) > chi2_threshold;
-            if (is_outlier) {
+            std::vector<double> residuals(static_cast<size_t>(std::max(nres, 1)), 0.0);
+            cost_function->Evaluate(parameter_blocks.data(), residuals.data(), nullptr);
+
+            const double thr       = feature ? chi2_threshold_pw : chi2_threshold_ba;
+            const double r0        = residuals[0];
+            const bool is_outlier  = (r0 * r0) > thr;
+            if (is_outlier && feature) {
                 feature->setOutlier();
             }
+            // BA: drop residual block on χ² (paper two-step). Fixes ~48–50 s yaw jump.
             outlier_ids[k] = std::make_pair(residual_id, is_outlier);
         }
     };

@@ -717,17 +717,41 @@ void LidarMap::buildSamePlaneAssociations() {
             }
         }
     }
-    double mean_sg = 0.0;
+    double mean_sg               = 0.0;
+    double mean_abs_nz           = 0.0;
+    double mean_gamma_over_sigma = 0.0;
+    int n_horiz                  = 0;
     for (const auto &a : associations) {
         mean_sg += a->adaptive_std;
+        mean_abs_nz += std::abs(a->unit_normal.z());
+        if (std::abs(a->unit_normal.z()) > 0.7) {
+            ++n_horiz;
+        }
+        double gamma_a = 0.0;
+        for (const auto &obs : a->points) {
+            const auto &kf = keyframes_[obs.keyframe_index];
+            Vector3d pw    = kf->pose().R * obs.point_lidar + kf->pose().t;
+            const double e = a->unit_normal.dot(pw) + a->norm_inverse;
+            gamma_a += e * e;
+        }
+        if (!a->points.empty()) {
+            gamma_a /= static_cast<double>(a->points.size());
+        }
+        mean_gamma_over_sigma += gamma_a / std::max(a->adaptive_std, 1e-12);
     }
     if (!associations.empty()) {
-        mean_sg /= static_cast<double>(associations.size());
+        const double inv = 1.0 / static_cast<double>(associations.size());
+        mean_sg *= inv;
+        mean_abs_nz *= inv;
+        mean_gamma_over_sigma *= inv;
     }
     LOGI << "BA meas count: associations=" << associations.size()
          << " pairwise_equiv=" << pairwise_equiv
          << " ratio=" << (pairwise_equiv > 0 ? static_cast<double>(associations.size()) / pairwise_equiv : 0.0)
          << " mean_sigma_Gamma=" << mean_sg
+         << " mean_|r|=Gamma/sigma=" << mean_gamma_over_sigma
+         << " mean_|nz|=" << mean_abs_nz
+         << " horiz_frac=" << (associations.empty() ? 0.0 : static_cast<double>(n_horiz) / associations.size())
          << " residual_mode=" << ba_residual_mode_
          << " ba_marginalize=" << (ba_marginalize_ ? 1 : 0);
 }
