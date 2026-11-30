@@ -129,6 +129,7 @@ private:
     // Floor for σ_Γ (residual Γ has units m²). ~1e-6 ≈ σ_ε~0.03 m.
     double ba_min_adaptive_std_{1e-6};
     // Paper ablation (Table VI): 2nd nearest neighbor works best (0-based index 1).
+    // Set to -1 to use all five neighbors per keyframe (stronger plane, heavier factor).
     int ba_neighbor_index_{1};
 
     size_t window_size_;

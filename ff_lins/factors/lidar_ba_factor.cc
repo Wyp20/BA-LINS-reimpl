@@ -4,6 +4,7 @@
  *
  * Residual = plane thickness Γ = (1/N) Σ (n·p_i + d)²  (paper eq. 9–10)
  * weighted by adaptive σ_Γ from eq. 14. Jacobians omit ∂(n,d)/∂state (eq. 11–13).
+ * Multiple points may share one pose (all-neighbors mode).
  */
 
 #include "factors/lidar_ba_factor.h"
@@ -15,7 +16,6 @@
 
 namespace {
 
-// PCA plane fit: nᵀp + d = 0 with ||n||=1, sign so n·centroid + d >= 0.
 bool fitPlanePca(const std::vector<Vector3d> &points, Vector3d &n_w, double &d_w) {
     const size_t n = points.size();
     if (n < 3) {
@@ -47,21 +47,7 @@ bool fitPlanePca(const std::vector<Vector3d> &points, Vector3d &n_w, double &d_w
 
 } // namespace
 
-LidarBaFactor::LidarBaFactor(const std::vector<Vector3d> &points_lidar, const std::vector<Vector3d> &vel,
-                             const std::vector<Vector3d> &omega, const std::vector<double> &td_ref, double std)
-    : points_lidar_(points_lidar)
-    , vel_(vel)
-    , omega_(omega)
-    , td_ref_(td_ref)
-    , num_poses_(points_lidar.size()) {
-    // std is σ_Γ for residual Γ (units m²). Floor avoids /0; cap avoids over-weighting.
-    const double sigma = std::max(std, 1e-8);
-    sqrt_info_         = 1.0 / sigma;
-    if (sqrt_info_ > 1e4) {
-        // Cap weight: σ_Γ >= 1e-4 (≈ σ_ε~0.03 m via eq. 7) so BA cannot dominate IMU/extrinsic.
-        sqrt_info_ = 1e4;
-    }
-
+void LidarBaFactor::initParameterBlocks() {
     set_num_residuals(1);
     mutable_parameter_block_sizes()->clear();
     for (size_t i = 0; i < num_poses_; ++i) {
@@ -69,6 +55,44 @@ LidarBaFactor::LidarBaFactor(const std::vector<Vector3d> &points_lidar, const st
     }
     mutable_parameter_block_sizes()->push_back(7);
     mutable_parameter_block_sizes()->push_back(1);
+}
+
+LidarBaFactor::LidarBaFactor(const std::vector<Vector3d> &points_lidar, const std::vector<int> &pose_index,
+                             const std::vector<Vector3d> &vel, const std::vector<Vector3d> &omega,
+                             const std::vector<double> &td_ref, size_t num_poses, double std)
+    : points_lidar_(points_lidar)
+    , pose_index_(pose_index)
+    , vel_(vel)
+    , omega_(omega)
+    , td_ref_(td_ref)
+    , num_poses_(num_poses)
+    , num_points_(points_lidar.size()) {
+    const double sigma = std::max(std, 1e-8);
+    sqrt_info_         = 1.0 / sigma;
+    if (sqrt_info_ > 1e4) {
+        sqrt_info_ = 1e4;
+    }
+    initParameterBlocks();
+}
+
+LidarBaFactor::LidarBaFactor(const std::vector<Vector3d> &points_lidar, const std::vector<Vector3d> &vel,
+                             const std::vector<Vector3d> &omega, const std::vector<double> &td_ref, double std)
+    : points_lidar_(points_lidar)
+    , vel_(vel)
+    , omega_(omega)
+    , td_ref_(td_ref)
+    , num_poses_(points_lidar.size())
+    , num_points_(points_lidar.size()) {
+    pose_index_.resize(num_points_);
+    for (size_t i = 0; i < num_points_; ++i) {
+        pose_index_[i] = static_cast<int>(i);
+    }
+    const double sigma = std::max(std, 1e-8);
+    sqrt_info_         = 1.0 / sigma;
+    if (sqrt_info_ > 1e4) {
+        sqrt_info_ = 1e4;
+    }
+    initParameterBlocks();
 }
 
 bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals, double **jacobians) const {
@@ -79,26 +103,39 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
     Quaterniond q_b_l(extrinsic[6], extrinsic[3], extrinsic[4], extrinsic[5]);
     Matrix3d R_b_l = q_b_l.toRotationMatrix();
 
-    std::vector<Vector3d> points_w(num_poses_);
     std::vector<Matrix3d> R_w_b_list(num_poses_);
     std::vector<Matrix3d> R_b_bb_list(num_poses_);
     std::vector<Matrix3d> R_w_bb(num_poses_);
-    std::vector<Vector3d> p_b(num_poses_);
+    std::vector<Vector3d> t_w_bb(num_poses_);
+    std::vector<bool> pose_ready(num_poses_, false);
 
-    for (size_t i = 0; i < num_poses_; ++i) {
-        const double *pose = parameters[i];
+    auto ensure_pose = [&](size_t pi, size_t point_i) {
+        if (pose_ready[pi]) {
+            return;
+        }
+        const double *pose = parameters[pi];
         Vector3d t_w_b(pose[0], pose[1], pose[2]);
         Quaterniond q_w_b(pose[6], pose[3], pose[4], pose[5]);
         Matrix3d R_w_b = q_w_b.toRotationMatrix();
-        R_w_b_list[i]  = R_w_b;
+        R_w_b_list[pi] = R_w_b;
+        const double dt = td - td_ref_[point_i];
+        Matrix3d R_b_bb = Matrix3d::Identity() + Rotation::skewSymmetric(omega_[point_i] * dt);
+        R_b_bb_list[pi] = R_b_bb;
+        R_w_bb[pi]      = R_w_b * R_b_bb;
+        t_w_bb[pi]      = t_w_b + vel_[point_i] * dt;
+        pose_ready[pi]  = true;
+    };
 
-        const double dt = td - td_ref_[i];
-        Matrix3d R_b_bb = Matrix3d::Identity() + Rotation::skewSymmetric(omega_[i] * dt);
-        R_b_bb_list[i]  = R_b_bb;
-        R_w_bb[i]       = R_w_b * R_b_bb;
-        Vector3d t_w_bb = t_w_b + vel_[i] * dt;
+    for (size_t i = 0; i < num_points_; ++i) {
+        ensure_pose(static_cast<size_t>(pose_index_[i]), i);
+    }
+
+    std::vector<Vector3d> points_w(num_points_);
+    std::vector<Vector3d> p_b(num_points_);
+    for (size_t i = 0; i < num_points_; ++i) {
+        const size_t pi = static_cast<size_t>(pose_index_[i]);
         p_b[i]          = R_b_l * points_lidar_[i] + t_b_l;
-        points_w[i]     = R_w_bb[i] * p_b[i] + t_w_bb;
+        points_w[i]     = R_w_bb[pi] * p_b[i] + t_w_bb[pi];
     }
 
     Vector3d n_w;
@@ -117,35 +154,39 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
         return true;
     }
 
-    // Γ = (1/N) Σ ε²  (eq. 9)
     double gamma = 0.0;
-    std::vector<double> eps(num_poses_);
-    for (size_t i = 0; i < num_poses_; ++i) {
+    std::vector<double> eps(num_points_);
+    for (size_t i = 0; i < num_points_; ++i) {
         eps[i] = n_w.dot(points_w[i]) + d_w;
         gamma += eps[i] * eps[i];
     }
-    gamma /= static_cast<double>(num_poses_);
+    gamma /= static_cast<double>(num_points_);
     residuals[0] = sqrt_info_ * gamma;
 
     if (!jacobians) {
         return true;
     }
 
-    const double inv_n_poses = 1.0 / static_cast<double>(num_poses_);
+    const double inv_n = 1.0 / static_cast<double>(num_points_);
 
-    // Forward: p_w = R_w_b * (R_b_bb p_b) + t_w_b + v dt, right-pert on q_w_b:
-    // ∂p_w/∂δφ = -R_w_b [R_b_bb p_b]_×   (not -R_w_bb [p_b]_× unless R_b_bb=I)
-    for (size_t i = 0; i < num_poses_; ++i) {
-        if (!jacobians[i]) {
+    for (size_t pi = 0; pi < num_poses_; ++pi) {
+        if (!jacobians[pi]) {
             continue;
         }
-        Eigen::Map<Eigen::Matrix<double, 1, 7, Eigen::RowMajor>> jaco(jacobians[i]);
+        Eigen::Map<Eigen::Matrix<double, 1, 7, Eigen::RowMajor>> jaco(jacobians[pi]);
         jaco.setZero();
+    }
 
-        Eigen::Matrix<double, 1, 3> Jp = (2.0 * inv_n_poses * eps[i] * sqrt_info_) * n_w.transpose();
-        Vector3d p_bb                 = R_b_bb_list[i] * p_b[i];
-        jaco.block<1, 3>(0, 0)        = Jp;
-        jaco.block<1, 3>(0, 3)        = -Jp * R_w_b_list[i] * Rotation::skewSymmetric(p_bb);
+    for (size_t i = 0; i < num_points_; ++i) {
+        const size_t pi = static_cast<size_t>(pose_index_[i]);
+        if (!jacobians[pi]) {
+            continue;
+        }
+        Eigen::Map<Eigen::Matrix<double, 1, 7, Eigen::RowMajor>> jaco(jacobians[pi]);
+        Eigen::Matrix<double, 1, 3> Jp = (2.0 * inv_n * eps[i] * sqrt_info_) * n_w.transpose();
+        Vector3d p_bb                 = R_b_bb_list[pi] * p_b[i];
+        jaco.block<1, 3>(0, 0) += Jp;
+        jaco.block<1, 3>(0, 3) += -Jp * R_w_b_list[pi] * Rotation::skewSymmetric(p_bb);
     }
 
     if (jacobians[num_poses_]) {
@@ -153,10 +194,11 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
         jaco.setZero();
         Eigen::Matrix<double, 1, 3> j_p = Eigen::Matrix<double, 1, 3>::Zero();
         Eigen::Matrix<double, 1, 3> j_r = Eigen::Matrix<double, 1, 3>::Zero();
-        for (size_t i = 0; i < num_poses_; ++i) {
-            Eigen::Matrix<double, 1, 3> Jp = (2.0 * inv_n_poses * eps[i] * sqrt_info_) * n_w.transpose();
-            j_p += Jp * R_w_bb[i];
-            j_r += -Jp * R_w_bb[i] * R_b_l * Rotation::skewSymmetric(points_lidar_[i]);
+        for (size_t i = 0; i < num_points_; ++i) {
+            const size_t pi                = static_cast<size_t>(pose_index_[i]);
+            Eigen::Matrix<double, 1, 3> Jp = (2.0 * inv_n * eps[i] * sqrt_info_) * n_w.transpose();
+            j_p += Jp * R_w_bb[pi];
+            j_r += -Jp * R_w_bb[pi] * R_b_l * Rotation::skewSymmetric(points_lidar_[i]);
         }
         jaco.block<1, 3>(0, 0) = j_p;
         jaco.block<1, 3>(0, 3) = j_r;
@@ -164,10 +206,11 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
 
     if (jacobians[num_poses_ + 1]) {
         double j_td = 0.0;
-        for (size_t i = 0; i < num_poses_; ++i) {
-            Eigen::Matrix<double, 1, 3> Jp = (2.0 * inv_n_poses * eps[i] * sqrt_info_) * n_w.transpose();
+        for (size_t i = 0; i < num_points_; ++i) {
+            const size_t pi                = static_cast<size_t>(pose_index_[i]);
+            Eigen::Matrix<double, 1, 3> Jp = (2.0 * inv_n * eps[i] * sqrt_info_) * n_w.transpose();
             Vector3d dp_dtd =
-                R_w_b_list[i] * Rotation::skewSymmetric(omega_[i]) * p_b[i] + vel_[i];
+                R_w_b_list[pi] * Rotation::skewSymmetric(omega_[i]) * p_b[i] + vel_[i];
             j_td += (Jp * dp_dtd)(0);
         }
         jacobians[num_poses_ + 1][0] = j_td;

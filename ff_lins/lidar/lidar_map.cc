@@ -35,6 +35,7 @@
 #include <Eigen/Dense>
 #include <cmath>
 #include <filesystem>
+#include <unordered_set>
 
 namespace lidar {
 
@@ -519,25 +520,32 @@ void LidarMap::buildSamePlaneAssociations() {
                     continue;
                 }
 
-                // Paper §V.E / Table VI: 2nd-nearest neighbor is preferred over the closest.
+                // Paper §V.E / Table VI: 2nd-NN best; ba_neighbor_index<0 ⇒ all five NNs.
                 const auto &nn = feature->nearestPoints();
-                int nn_idx     = ba_neighbor_index_;
-                if (nn_idx < 0) {
-                    nn_idx = 0;
-                }
-                if (nn_idx >= static_cast<int>(nn.size())) {
-                    nn_idx = static_cast<int>(nn.size()) - 1;
+                std::vector<int> nn_indices;
+                if (ba_neighbor_index_ < 0) {
+                    for (int ni = 0; ni < static_cast<int>(nn.size()); ++ni) {
+                        nn_indices.push_back(ni);
+                    }
+                } else {
+                    int nn_idx = ba_neighbor_index_;
+                    if (nn_idx >= static_cast<int>(nn.size())) {
+                        nn_idx = static_cast<int>(nn.size()) - 1;
+                    }
+                    nn_indices.push_back(std::max(nn_idx, 0));
                 }
 
-                SamePlanePoint obs;
-                obs.keyframe_index  = i;
-                obs.point_lidar     = nn[static_cast<size_t>(nn_idx)].getVector3fMap().cast<double>();
-                obs.velocity        = ref_frame->velocity();
-                obs.omega           = ref_frame->angularVelocity();
-                obs.time_delay      = ref_frame->timeDelay();
-                obs.plane_thickness = feature->planeThickness();
-                assoc->points.push_back(obs);
-                thicknesses.push_back(obs.plane_thickness);
+                for (int nn_idx : nn_indices) {
+                    SamePlanePoint obs;
+                    obs.keyframe_index  = i;
+                    obs.point_lidar     = nn[static_cast<size_t>(nn_idx)].getVector3fMap().cast<double>();
+                    obs.velocity        = ref_frame->velocity();
+                    obs.omega           = ref_frame->angularVelocity();
+                    obs.time_delay      = ref_frame->timeDelay();
+                    obs.plane_thickness = feature->planeThickness();
+                    assoc->points.push_back(obs);
+                }
+                thicknesses.push_back(feature->planeThickness());
             }
 
             // Latest keyframe source point
@@ -550,7 +558,12 @@ void LidarMap::buildSamePlaneAssociations() {
             cur_obs.plane_thickness = 0.0;
             assoc->points.push_back(cur_obs);
 
-            if (static_cast<int>(assoc->points.size()) < kMinSamePlanePoints) {
+            // Require ≥5 unique keyframes (paper), not merely ≥5 points.
+            std::unordered_set<size_t> unique_kfs;
+            for (const auto &obs : assoc->points) {
+                unique_kfs.insert(obs.keyframe_index);
+            }
+            if (static_cast<int>(unique_kfs.size()) < kMinSamePlanePoints) {
                 assoc->valid = false;
                 associations[k] = assoc;
                 continue;
@@ -614,7 +627,11 @@ void LidarMap::buildSamePlaneAssociations() {
             }
 
             assoc->points = std::move(inliers);
-            assoc->valid  = static_cast<int>(assoc->points.size()) >= kMinSamePlanePoints;
+            std::unordered_set<size_t> inlier_kfs;
+            for (const auto &obs : assoc->points) {
+                inlier_kfs.insert(obs.keyframe_index);
+            }
+            assoc->valid    = static_cast<int>(inlier_kfs.size()) >= kMinSamePlanePoints;
             associations[k] = assoc;
         }
     };

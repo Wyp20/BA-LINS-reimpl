@@ -29,6 +29,7 @@
 #include "lidar/pointcloud.h"
 
 #include <iostream>
+#include <unordered_map>
 
 #include "factors/lidar_ba_factor.h"
 #include "factors/lidar_factor.h"
@@ -354,11 +355,12 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
 
             std::vector<Vector3d> points_lidar, vels, omegas;
             std::vector<double> tds;
+            std::vector<int> pose_index;
             std::vector<double *> pose_blocks;
+            std::unordered_map<size_t, int> kf_to_slot;
             std::vector<int> drop_set;
             bool ok = true;
-            for (size_t pi = 0; pi < assoc->points.size(); ++pi) {
-                const auto &obs = assoc->points[pi];
+            for (const auto &obs : assoc->points) {
                 if (obs.keyframe_index >= lidar_map_->keyframes().size()) {
                     ok = false;
                     break;
@@ -369,19 +371,27 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
                     ok = false;
                     break;
                 }
+                auto it = kf_to_slot.find(obs.keyframe_index);
+                if (it == kf_to_slot.end()) {
+                    int slot = static_cast<int>(pose_blocks.size());
+                    it       = kf_to_slot.emplace(obs.keyframe_index, slot).first;
+                    pose_blocks.push_back(statedatalist[state_index].pose);
+                    if (kf->stamp() <= last_time + MISC::MINIMUM_TIME_INTERVAL) {
+                        drop_set.push_back(slot);
+                    }
+                }
+                pose_index.push_back(it->second);
                 points_lidar.push_back(obs.point_lidar);
                 vels.push_back(obs.velocity);
                 omegas.push_back(obs.omega);
                 tds.push_back(obs.time_delay);
-                pose_blocks.push_back(statedatalist[state_index].pose);
-                if (kf->stamp() <= last_time + MISC::MINIMUM_TIME_INTERVAL) {
-                    drop_set.push_back(static_cast<int>(pi));
-                }
             }
-            if (!ok || drop_set.empty()) {
+            if (!ok || drop_set.empty() ||
+                static_cast<int>(kf_to_slot.size()) < lidar::LidarMap::kMinSamePlanePoints) {
                 continue;
             }
-            auto factor = std::make_shared<LidarBaFactor>(points_lidar, vels, omegas, tds, assoc->adaptive_std);
+            auto factor = std::make_shared<LidarBaFactor>(points_lidar, pose_index, vels, omegas, tds,
+                                                          pose_blocks.size(), assoc->adaptive_std);
             std::vector<double *> parameter_blocks = pose_blocks;
             parameter_blocks.push_back(extrinsic_b_l_);
             parameter_blocks.push_back(&extrinsic_b_l_[7]);
@@ -530,9 +540,10 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
             std::vector<Vector3d> points_lidar;
             std::vector<Vector3d> vels, omegas;
             std::vector<double> tds;
+            std::vector<int> pose_index;
             std::vector<double *> pose_blocks;
+            std::unordered_map<size_t, int> kf_to_slot;
             points_lidar.reserve(assoc->points.size());
-            pose_blocks.reserve(assoc->points.size());
 
             bool ok = true;
             for (const auto &obs : assoc->points) {
@@ -546,22 +557,27 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
                     ok = false;
                     break;
                 }
+                auto it = kf_to_slot.find(obs.keyframe_index);
+                if (it == kf_to_slot.end()) {
+                    it = kf_to_slot.emplace(obs.keyframe_index, static_cast<int>(pose_blocks.size())).first;
+                    pose_blocks.push_back(statedatalist[state_index].pose);
+                }
+                pose_index.push_back(it->second);
                 points_lidar.push_back(obs.point_lidar);
                 vels.push_back(obs.velocity);
                 omegas.push_back(obs.omega);
                 tds.push_back(obs.time_delay);
-                pose_blocks.push_back(statedatalist[state_index].pose);
             }
-            if (!ok) {
+            if (!ok || static_cast<int>(kf_to_slot.size()) < lidar::LidarMap::kMinSamePlanePoints) {
                 continue;
             }
 
-            auto *factor = new LidarBaFactor(points_lidar, vels, omegas, tds, assoc->adaptive_std);
+            auto *factor = new LidarBaFactor(points_lidar, pose_index, vels, omegas, tds, pose_blocks.size(),
+                                            assoc->adaptive_std);
             std::vector<double *> parameter_blocks = pose_blocks;
             parameter_blocks.push_back(extrinsic_b_l_);
             parameter_blocks.push_back(&extrinsic_b_l_[7]);
             auto residual_block_id = problem.AddResidualBlock(factor, loss_function, parameter_blocks);
-            // Reuse a dummy feature pointer for outlier bookkeeping compatibility
             residual_block.emplace_back(residual_block_id, nullptr);
         }
     }
