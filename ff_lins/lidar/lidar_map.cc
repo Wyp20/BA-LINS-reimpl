@@ -780,8 +780,9 @@ void LidarMap::buildSamePlaneAssociations() {
             cur_obs.plane_thickness = 0.0;
             assoc->points.push_back(cur_obs);
 
-            // Paper §IV.C: need more than three same-plane points after cull.
-            // With 2nd-NN (1 obs/KF), that is unique KFs ≥ kMinSamePlanePoints (default 4).
+            // Paper §IV.C: ≥5 same-plane points after cull (𝒦_j = successful-F2F
+            // subset only — not the full window). With 2nd-NN (1 obs/KF) that is
+            // unique KFs ≥ kMinSamePlanePoints (5).
             std::unordered_set<size_t> unique_kfs;
             for (const auto &obs : assoc->points) {
                 unique_kfs.insert(obs.keyframe_index);
