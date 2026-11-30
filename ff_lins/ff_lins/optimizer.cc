@@ -80,7 +80,6 @@ Optimizer::Optimizer(const string &configfile, std::shared_ptr<IntegrationParame
     memcpy(extrinsic_b_l_, t_b_l.data(), sizeof(double) * 3);
     memcpy(extrinsic_b_l_ + 3, q_b_l.coeffs().data(), sizeof(double) * 4); // x, y, z, w
     extrinsic_b_l_[7] = td_b_l;
-    extrinsic_calib_z_ = t_b_l.z();
 
     // 统计参数
     iterations_.resize(2);
@@ -176,18 +175,6 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
 
     // 第二次优化
     {
-        // When χ² thins BA heavily (sharp-turn floor leftovers), freeze extrinsic/td
-        // for the 2nd LM only — no restore (that undid yaw), no soft Z prior (that
-        // blew full-bag XY/e2e). Poses from 1st LM keep yaw; Z clamp is a backstop.
-        const int ba_remaining = ba_total - ba_removed;
-        const bool thin_ba = (ba_total > 0) && (ba_remaining < 160);
-        if (thin_ba && optimize_estimate_lidar_extrinsic_) {
-            problem.SetParameterBlockConstant(extrinsic_b_l_);
-            problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
-            LOGI << "Freeze extrinsic/td for 2nd optimize (ba_rem=" << ba_remaining << "/" << ba_total
-                 << ")";
-        }
-
         // 第二次迭代次数
         options.max_num_iterations = second_num_iterations;
 
@@ -217,17 +204,6 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
 }
 
 void Optimizer::updateParametersFromOptimizer(const deque<double> &timelist, const deque<StateData> &statedatalist) {
-    // Clamp extrinsic Z near CAD/init — thin-BA χ² leftovers otherwise walk Z.
-    constexpr double kZClamp = 0.04; // m
-    if (std::fabs(extrinsic_b_l_[2] - extrinsic_calib_z_) > kZClamp) {
-        const double z_old = extrinsic_b_l_[2];
-        extrinsic_b_l_[2] =
-            std::clamp(extrinsic_b_l_[2], extrinsic_calib_z_ - kZClamp, extrinsic_calib_z_ + kZClamp);
-        LOGW << "Clamp extrinsic Z " << Logging::doubleData(z_old) << " -> "
-             << Logging::doubleData(extrinsic_b_l_[2]) << " (calib "
-             << Logging::doubleData(extrinsic_calib_z_) << ")";
-    }
-
     // 先更新外参
     Pose pose_b_l;
     pose_b_l.t[0] = extrinsic_b_l_[0];
@@ -859,9 +835,6 @@ void Optimizer::constructPrior(const StateData &statedata, bool is_zero_velocity
             extrinsic_lidar_prior_std_[k + 0] = pos_prior_std;
             extrinsic_lidar_prior_std_[k + 3] = att_prior_std;
         }
-        // Tighter Z extrinsic prior: BA χ² can leave floor-heavy factors that pull t_z
-        // and integrate into world-Z e2e. Keep XY at nominal prior.
-        extrinsic_lidar_prior_std_[2] = std::min(pos_prior_std, 0.03);
     }
 
     is_use_prior_ = true;

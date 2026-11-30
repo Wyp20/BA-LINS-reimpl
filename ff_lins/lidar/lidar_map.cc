@@ -81,6 +81,12 @@ LidarMap::LidarMap(const string &configfile, const string &outputpath) {
     if (config["optimizer"]["ba_complement_pairwise"]) {
         ba_complement_pairwise_ = config["optimizer"]["ba_complement_pairwise"].as<bool>();
     }
+    if (config["optimizer"]["ba_floor_std_scale"]) {
+        ba_floor_std_scale_ = config["optimizer"]["ba_floor_std_scale"].as<double>();
+    }
+    if (config["optimizer"]["ba_floor_nz_thresh"]) {
+        ba_floor_nz_thresh_ = config["optimizer"]["ba_floor_nz_thresh"].as<double>();
+    }
 
     // 点云处理参数
 
@@ -692,6 +698,11 @@ void LidarMap::buildSamePlaneAssociations() {
                 // Γ factor re-fits (n,d) each Evaluate (relative constraint).
                 assoc->unit_normal  = n_w;
                 assoc->norm_inverse = d_w;
+                // Floors (|n_z| large) dominate after high-|ω| turns once χ² removes
+                // wall factors; inflate σ_Γ so they cannot walk Z into e2e.
+                if (ba_floor_std_scale_ > 1.0 && std::fabs(n_w.z()) >= ba_floor_nz_thresh_) {
+                    assoc->adaptive_std *= ba_floor_std_scale_;
+                }
             }
             associations[k] = assoc;
         }

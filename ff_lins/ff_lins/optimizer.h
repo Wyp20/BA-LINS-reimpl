@@ -112,7 +112,6 @@ private:
 
     // 估计参数
     double extrinsic_b_l_[8]{0};
-    double extrinsic_calib_z_{0}; // CAD/init Z; clamp online estimate near this
 
     // 先验
     bool is_use_prior_{false};

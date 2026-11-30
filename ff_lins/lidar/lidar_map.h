@@ -150,6 +150,10 @@ private:
     // Ablation only (not paper): keep pairwise for points without a BA association.
     // Paper mainline replaces pairwise once BA exists (this flag false).
     bool ba_complement_pairwise_{false};
+    // Inflate σ_Γ for near-horizontal planes (|n_z|≥thresh) so floors do not walk
+    // world-Z / extrinsic Z after χ² leaves them as leftovers. 1.0 = off.
+    double ba_floor_std_scale_{3.0};
+    double ba_floor_nz_thresh_{0.85};
 
     size_t window_size_;
 
