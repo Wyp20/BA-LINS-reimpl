@@ -557,11 +557,11 @@ void LidarMap::buildSamePlaneAssociations() {
             }
 
             // Adaptive covariance of residual Γ (eq. 14): Σ_Γ = mean(Γ_i²), i ≠ latest.
-            // Floor with eq. (7): σ_Γ >= √2 σ_ε² using the configured point-to-plane STD,
-            // so coplanar voxel neighbors cannot produce near-zero Σ and over-weight BA.
-            const double sigma_floor =
-                std::max(ba_min_adaptive_std_, std::sqrt(2.0) * point_to_plane_std_ * point_to_plane_std_);
-            double sigma = sigma_floor;
+            // Floor keeps Σ away from 0; do NOT use pairwise σ_ε=0.1 in eq.(7) here —
+            // that forces σ_Γ≈0.014 and kills adaptivity (local Γ ≪ 0.01 after voxel filter).
+            // LidarBaFactor also caps sqrt_info at 1e4 (σ_Γ >= 1e-4).
+            const double sigma_floor = std::max(ba_min_adaptive_std_, 1e-4);
+            double sigma             = sigma_floor;
             if (!thicknesses.empty()) {
                 double sum_sq = 0.0;
                 for (double g : thicknesses) {
@@ -575,7 +575,8 @@ void LidarMap::buildSamePlaneAssociations() {
             // Outlier culling (§IV.C): σ_ε from Σ_Γ = 2 (σ_ε²)²  =>  σ_ε = (Σ_Γ/2)^{1/4}
             double sigma_gamma_sq = sigma * sigma;
             double sigma_eps      = std::pow(std::max(sigma_gamma_sq / 2.0, 1e-16), 0.25);
-            sigma_eps             = std::max(sigma_eps, point_to_plane_std_);
+            // Gate with a modest lidar-noise floor so 3σ is not vanishingly tight
+            sigma_eps = std::max(sigma_eps, 0.02);
 
             std::vector<Vector3d> points_w;
             points_w.reserve(assoc->points.size());
