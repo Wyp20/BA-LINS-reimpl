@@ -24,6 +24,9 @@ imu:
 optimizer:
     optimize_point_to_plane_std: 0.1 # 点到面观测协方差, m
     optimize_window_size: 10 # 滑动窗口大小
+    use_lidar_ba: true
+    use_pairwise_lidar_factor: false
+    ba_min_adaptive_std: 0.01
 
     optimize_estimate_lidar_extrinsic: true # 是否估计雷达和IMU的外参
     optimize_estimate_lidar_td: true # 是否估计雷达和IMU之间的时间间隔

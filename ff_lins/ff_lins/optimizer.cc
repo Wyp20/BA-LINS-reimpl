@@ -329,37 +329,99 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
     int cur_index  = getStateDataIndex(timelist, cur_frame->stamp());
 
     auto loss_function = std::make_shared<ceres::HuberLoss>(1.0);
-    for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
-        auto ref_frame = lidar_map_->keyframes()[i];
-        if (MISC::isTheSameTimeNode(ref_frame->stamp(), last_time, MISC::MINIMUM_TIME_INTERVAL) ||
-            (ref_frame->stamp() > last_time)) {
-            break;
-        }
 
-        // 位姿状态索引
-        int ref_index = getStateDataIndex(timelist, ref_frame->stamp());
-
-        if ((ref_index >= 0) && (cur_index >= 0)) {
-            const auto &features     = ref_frame->features();
-            const auto &points_lidar = cur_frame->pointCloudLidar()->points;
-            for (size_t k = 0; k < features.size(); k++) {
-                const auto &feature = features[k];
-                // 无效特征
-                if (!feature || (feature->featureType() != lidar::LidarFeature::FEATURE_PLANE) ||
-                    feature->isOutlier()) {
+    // BA-LINS factors that involve the marginalized keyframe(s)
+    if (lidar_map_->useLidarBa()) {
+        for (const auto &assoc : cur_frame->samePlaneAssociations()) {
+            if (!assoc || !assoc->valid ||
+                static_cast<int>(assoc->points.size()) < lidar::LidarMap::kMinSamePlanePoints) {
+                continue;
+            }
+            bool touches_marg = false;
+            for (const auto &obs : assoc->points) {
+                if (obs.keyframe_index >= lidar_map_->keyframes().size()) {
                     continue;
                 }
+                auto kf = lidar_map_->keyframes()[obs.keyframe_index];
+                if (kf->stamp() <= last_time + MISC::MINIMUM_TIME_INTERVAL) {
+                    touches_marg = true;
+                    break;
+                }
+            }
+            if (!touches_marg) {
+                continue;
+            }
 
-                auto factor = std::make_shared<LidarFactor>(
-                    points_lidar[k], feature->unitNormalVector(), feature->normInverse(), feature->pointStd(),
-                    ref_frame->velocity(), ref_frame->angularVelocity(), ref_frame->timeDelay(), cur_frame->velocity(),
-                    cur_frame->angularVelocity(), cur_frame->timeDelay());
-                auto residual = std::make_shared<ResidualBlockInfo>(
-                    factor, loss_function,
-                    std::vector<double *>{statedatalist[ref_index].pose, statedatalist[cur_index].pose, extrinsic_b_l_,
-                                          &extrinsic_b_l_[7]},
-                    std::vector<int>{0});
-                marginalization_info->addResidualBlockInfo(residual);
+            std::vector<Vector3d> points_lidar, vels, omegas;
+            std::vector<double> tds;
+            std::vector<double *> pose_blocks;
+            std::vector<int> drop_set;
+            bool ok = true;
+            for (size_t pi = 0; pi < assoc->points.size(); ++pi) {
+                const auto &obs = assoc->points[pi];
+                if (obs.keyframe_index >= lidar_map_->keyframes().size()) {
+                    ok = false;
+                    break;
+                }
+                auto kf         = lidar_map_->keyframes()[obs.keyframe_index];
+                int state_index = getStateDataIndex(timelist, kf->stamp());
+                if (state_index < 0) {
+                    ok = false;
+                    break;
+                }
+                points_lidar.push_back(obs.point_lidar);
+                vels.push_back(obs.velocity);
+                omegas.push_back(obs.omega);
+                tds.push_back(obs.time_delay);
+                pose_blocks.push_back(statedatalist[state_index].pose);
+                if (kf->stamp() <= last_time + MISC::MINIMUM_TIME_INTERVAL) {
+                    drop_set.push_back(static_cast<int>(pi));
+                }
+            }
+            if (!ok || drop_set.empty()) {
+                continue;
+            }
+            auto factor = std::make_shared<LidarBaFactor>(points_lidar, vels, omegas, tds, assoc->adaptive_std);
+            std::vector<double *> parameter_blocks = pose_blocks;
+            parameter_blocks.push_back(extrinsic_b_l_);
+            parameter_blocks.push_back(&extrinsic_b_l_[7]);
+            auto residual =
+                std::make_shared<ResidualBlockInfo>(factor, loss_function, parameter_blocks, drop_set);
+            marginalization_info->addResidualBlockInfo(residual);
+        }
+    }
+
+    if (lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa()) {
+        for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
+            auto ref_frame = lidar_map_->keyframes()[i];
+            if (MISC::isTheSameTimeNode(ref_frame->stamp(), last_time, MISC::MINIMUM_TIME_INTERVAL) ||
+                (ref_frame->stamp() > last_time)) {
+                break;
+            }
+
+            int ref_index = getStateDataIndex(timelist, ref_frame->stamp());
+
+            if ((ref_index >= 0) && (cur_index >= 0)) {
+                const auto &features     = ref_frame->features();
+                const auto &points_lidar = cur_frame->pointCloudLidar()->points;
+                for (size_t k = 0; k < features.size(); k++) {
+                    const auto &feature = features[k];
+                    if (!feature || (feature->featureType() != lidar::LidarFeature::FEATURE_PLANE) ||
+                        feature->isOutlier()) {
+                        continue;
+                    }
+
+                    auto factor = std::make_shared<LidarFactor>(
+                        points_lidar[k], feature->unitNormalVector(), feature->normInverse(), feature->pointStd(),
+                        ref_frame->velocity(), ref_frame->angularVelocity(), ref_frame->timeDelay(),
+                        cur_frame->velocity(), cur_frame->angularVelocity(), cur_frame->timeDelay());
+                    auto residual = std::make_shared<ResidualBlockInfo>(
+                        factor, loss_function,
+                        std::vector<double *>{statedatalist[ref_index].pose, statedatalist[cur_index].pose,
+                                              extrinsic_b_l_, &extrinsic_b_l_[7]},
+                        std::vector<int>{0});
+                    marginalization_info->addResidualBlockInfo(residual);
+                }
             }
         }
     }
