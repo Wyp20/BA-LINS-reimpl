@@ -643,16 +643,11 @@ void LidarMap::buildSamePlaneAssociations() {
                 d_w = -d_w;
             }
 
-            // High-|ω| turns (t≈48–50s) inflate world-frame PCA residuals via
-            // undistortion/pose error; a mild 4σ gate keeps associations alive so
-            // paper χ² can still cull — do NOT widen F2F matching (that undid yaw).
-            const double omega_n = cur_frame->angularVelocity().norm();
-            const double inlier_k = (omega_n > 0.7) ? 4.0 : 3.0;
             std::vector<SamePlanePoint> inliers;
             inliers.reserve(assoc->points.size());
             for (size_t i = 0; i < assoc->points.size(); ++i) {
                 double eps = n_w.dot(points_w[i]) + d_w;
-                if (std::fabs(eps) <= inlier_k * sigma_eps) {
+                if (std::fabs(eps) <= 3.0 * sigma_eps) {
                     inliers.push_back(assoc->points[i]);
                 }
             }

@@ -130,10 +130,6 @@ private:
     bool optimize_estimate_lidar_extrinsic_;
     bool optimize_estimate_lidar_td_;
     bool optimize_lidar_extrinsic_accurate_;
-    // After this many BA-bearing windows, freeze extrinsic/td (χ² yaw kept;
-    // stops late Z/extrinsic walk when floor factors dominate). 0 = never.
-    int ba_extrinsic_freeze_after_{60};
-    int ba_windows_with_factors_{0};
 
     size_t optimize_windows_size_;
 
