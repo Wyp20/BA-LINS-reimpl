@@ -66,6 +66,17 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
     Vector3d n_w   = n_raw * inv_n;
     double d_w     = inv_n;
 
+    // Keep normal orientation consistent (avoid discontinuous flips).
+    Vector3d centroid = Vector3d::Zero();
+    for (const auto &pw : points_w) {
+        centroid += pw;
+    }
+    centroid /= static_cast<double>(num_poses_);
+    if (n_w.dot(centroid) + d_w < 0.0) {
+        n_w = -n_w;
+        d_w = -d_w;
+    }
+
     // Residual = plane thickness Γ (eq. 9)
     double gamma = 0.0;
     std::vector<double> eps(num_poses_);
