@@ -31,7 +31,11 @@ struct SamePlaneAssociation {
     typedef std::shared_ptr<SamePlaneAssociation> Ptr;
 
     std::vector<SamePlanePoint> points; // includes latest keyframe point
-    double adaptive_std{0.1};           // sqrt of adaptive plane-thickness covariance
+    double adaptive_std{0.1};           // σ_Γ from eq. (14)
+    // Plane fixed at association time (world frame). Re-fitting inside Evaluate
+    // absorbs pose error into (n,d) and nullifies χ² / yaw constraints.
+    Vector3d unit_normal{Vector3d::UnitZ()};
+    double norm_inverse{0.0}; // d in nᵀp + d = 0
     bool valid{false};
 
     size_t size() const {

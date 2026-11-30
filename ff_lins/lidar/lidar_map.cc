@@ -588,8 +588,8 @@ void LidarMap::buildSamePlaneAssociations() {
             // Outlier culling (§IV.C): σ_ε from Σ_Γ = 2 (σ_ε²)²  =>  σ_ε = (Σ_Γ/2)^{1/4}
             double sigma_gamma_sq = sigma * sigma;
             double sigma_eps      = std::pow(std::max(sigma_gamma_sq / 2.0, 1e-16), 0.25);
-            // Gate with a modest lidar-noise floor so 3σ is not vanishingly tight
-            sigma_eps = std::max(sigma_eps, 0.02);
+            // Match factor ε floor (pairwise point-to-plane STD)
+            sigma_eps = std::max(sigma_eps, point_to_plane_std_);
 
             std::vector<Vector3d> points_w;
             points_w.reserve(assoc->points.size());
@@ -631,7 +631,40 @@ void LidarMap::buildSamePlaneAssociations() {
             for (const auto &obs : assoc->points) {
                 inlier_kfs.insert(obs.keyframe_index);
             }
-            assoc->valid    = static_cast<int>(inlier_kfs.size()) >= kMinSamePlanePoints;
+            assoc->valid = static_cast<int>(inlier_kfs.size()) >= kMinSamePlanePoints;
+            if (assoc->valid) {
+                // Refit plane on inliers only, then freeze for the factor.
+                std::vector<Vector3d> inlier_w;
+                inlier_w.reserve(assoc->points.size());
+                for (const auto &obs : assoc->points) {
+                    const auto &kf = keyframes_[obs.keyframe_index];
+                    inlier_w.emplace_back(kf->pose().R * obs.point_lidar + kf->pose().t);
+                }
+                Vector3d c = Vector3d::Zero();
+                for (const auto &pw : inlier_w) {
+                    c += pw;
+                }
+                c /= static_cast<double>(inlier_w.size());
+                Eigen::Matrix3d cov_i = Eigen::Matrix3d::Zero();
+                for (const auto &pw : inlier_w) {
+                    Vector3d d = pw - c;
+                    cov_i += d * d.transpose();
+                }
+                Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig_i(cov_i);
+                n_w = eig_i.eigenvectors().col(0);
+                d_w = -n_w.dot(c);
+                if (std::abs(n_w.z()) > 0.8) {
+                    if (n_w.z() < 0.0) {
+                        n_w = -n_w;
+                        d_w = -d_w;
+                    }
+                } else if (n_w.dot(c) + d_w < 0.0) {
+                    n_w = -n_w;
+                    d_w = -d_w;
+                }
+                assoc->unit_normal  = n_w;
+                assoc->norm_inverse = d_w;
+            }
             associations[k] = assoc;
         }
     };
