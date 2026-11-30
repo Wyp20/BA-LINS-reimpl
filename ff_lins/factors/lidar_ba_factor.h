@@ -23,6 +23,17 @@ enum class BaResidualMode {
     StackedEps = 2,
 };
 
+struct BaH1Sample {
+    double gamma{0};
+    double mean_abs_eps{0};
+    double max_abs_eps{0};
+    double residual_norm{0}; // |r| (Γ) or ‖r‖₂ (stacked)
+    double jac_fro{0};       // Frobenius of pose-block Jacobians
+    double sqrt_info{0};
+    int num_points{0};
+    int mode{0};
+};
+
 class LidarBaFactor : public ceres::CostFunction {
 public:
     // sigma: σ_Γ for Gamma/SqrtGamma; for StackedEps pass σ_Γ and factor derives σ_ε
@@ -32,6 +43,16 @@ public:
                   BaResidualMode mode = BaResidualMode::Gamma);
 
     bool Evaluate(double const *const *parameters, double *residuals, double **jacobians) const override;
+
+    // H1 probe: Γ residual J∝ε near optimum. Call after 1st LM with current params.
+    bool diagnoseH1(double const *const *parameters, BaH1Sample &out) const;
+
+    BaResidualMode mode() const {
+        return mode_;
+    }
+    size_t numPoints() const {
+        return num_points_;
+    }
 
 private:
     void initParameterBlocks();

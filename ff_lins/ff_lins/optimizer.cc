@@ -150,6 +150,61 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
         timecosts_[0]  = timecost.costInMillisecond();
     }
 
+    // H1 probe after 1st LM: Γ-mode J∝ε near optimum (‖J‖ vs |ε|, |Γ/σ|).
+    if (lidar_map_->useLidarBa() && !lidar_map_->keyframes().empty()) {
+        const double stamp = lidar_map_->keyframes().back()->stamp();
+        const double omega = lidar_map_->keyframes().back()->angularVelocity().norm();
+        std::vector<double> abs_r, mean_eps, jfro;
+        int n_ok = 0, n_small_eps = 0, n_small_r = 0, n_small_j = 0;
+        for (const auto &item : lidar_residuals) {
+            if (item.second != nullptr) {
+                continue;
+            }
+            const ceres::CostFunction *cf = problem.GetCostFunctionForResidualBlock(item.first);
+            const auto *ba               = dynamic_cast<const LidarBaFactor *>(cf);
+            if (!ba) {
+                continue;
+            }
+            std::vector<double *> blocks;
+            problem.GetParameterBlocksForResidualBlock(item.first, &blocks);
+            BaH1Sample sample;
+            if (!ba->diagnoseH1(blocks.data(), sample)) {
+                continue;
+            }
+            ++n_ok;
+            abs_r.push_back(sample.residual_norm);
+            mean_eps.push_back(sample.mean_abs_eps);
+            jfro.push_back(sample.jac_fro);
+            if (sample.mean_abs_eps < 1e-3) {
+                ++n_small_eps;
+            }
+            if (sample.residual_norm < 0.1) {
+                ++n_small_r;
+            }
+            if (sample.jac_fro < 1e-3) {
+                ++n_small_j;
+            }
+        }
+        auto percentile = [](std::vector<double> v, double q) -> double {
+            if (v.empty()) {
+                return 0.0;
+            }
+            std::sort(v.begin(), v.end());
+            const double idx = q * static_cast<double>(v.size() - 1);
+            const size_t lo  = static_cast<size_t>(idx);
+            const size_t hi  = std::min(lo + 1, v.size() - 1);
+            const double f   = idx - static_cast<double>(lo);
+            return v[lo] * (1.0 - f) + v[hi] * f;
+        };
+        const double inv_n = (n_ok > 0) ? (1.0 / static_cast<double>(n_ok)) : 0.0;
+        LOGI << "H1 BA t=" << Logging::doubleData(stamp) << " omega=" << omega << " n=" << n_ok
+             << " med_|r|=" << percentile(abs_r, 0.5) << " p90_|r|=" << percentile(abs_r, 0.9)
+             << " med_|eps|=" << percentile(mean_eps, 0.5) << " p90_|eps|=" << percentile(mean_eps, 0.9)
+             << " med_||J||=" << percentile(jfro, 0.5) << " p90_||J||=" << percentile(jfro, 0.9)
+             << " frac_|eps|<1e-3=" << (n_small_eps * inv_n) << " frac_|r|<0.1=" << (n_small_r * inv_n)
+             << " frac_||J||<1e-3=" << (n_small_j * inv_n);
+    }
+
     // 粗差检测和剔除 (paper two-step) — full BA χ², no keep-floor (floor undid yaw).
     int num_outliers = 0;
     int ba_total     = 0;
@@ -753,24 +808,37 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
             problem.GetParameterBlocksForResidualBlock(residual_id, &parameter_blocks);
             const ceres::CostFunction *cost_function = problem.GetCostFunctionForResidualBlock(residual_id);
 
-            // Pairwise: 1 residual. BA Γ/√Γ: 1 residual (Mahalanobis). StackedEps: skip
-            // (N-DoF χ² not comparable). feature==nullptr marks BA blocks.
+            // Pairwise / BA Γ/√Γ: 1-DoF χ² (thr 3.841). StackedEps: N-DoF χ² on ‖r‖².
+            // feature==nullptr marks BA blocks.
             const int nres = cost_function->num_residuals();
-            if (!feature && nres != 1) {
-                outlier_ids[k] = std::make_pair(residual_id, false);
-                continue;
-            }
-
             std::vector<double> residuals(static_cast<size_t>(std::max(nres, 1)), 0.0);
             cost_function->Evaluate(parameter_blocks.data(), residuals.data(), nullptr);
 
-            const double thr       = feature ? chi2_threshold_pw : chi2_threshold_ba;
-            const double r0        = residuals[0];
-            const bool is_outlier  = (r0 * r0) > thr;
-            if (is_outlier && feature) {
-                feature->setOutlier();
+            bool is_outlier = false;
+            if (feature) {
+                is_outlier = (residuals[0] * residuals[0]) > chi2_threshold_pw;
+                if (is_outlier) {
+                    feature->setOutlier();
+                }
+            } else if (nres == 1) {
+                is_outlier = (residuals[0] * residuals[0]) > chi2_threshold_ba;
+            } else {
+                // M3 stacked-ε: sum_i r_i² ~ χ²_N. Use χ²_{0.95,N} (table + Wilson–Hilferty).
+                double chi2 = 0.0;
+                for (int i = 0; i < nres; ++i) {
+                    chi2 += residuals[static_cast<size_t>(i)] * residuals[static_cast<size_t>(i)];
+                }
+                static const double kChi2_95[] = {0.0,  3.841, 5.991, 7.815, 9.488, 11.070,
+                                                  12.592, 14.067, 15.507, 16.919, 18.307};
+                double thr_n = 0.0;
+                if (nres >= 1 && nres <= 10) {
+                    thr_n = kChi2_95[nres];
+                } else {
+                    const double n = static_cast<double>(nres);
+                    thr_n          = n * std::pow(1.0 - 2.0 / (9.0 * n) + 1.645 * std::sqrt(2.0 / (9.0 * n)), 3.0);
+                }
+                is_outlier = chi2 > thr_n;
             }
-            // BA: drop residual block on χ² (paper two-step). Fixes ~48–50 s yaw jump.
             outlier_ids[k] = std::make_pair(residual_id, is_outlier);
         }
     };

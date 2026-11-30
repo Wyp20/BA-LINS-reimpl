@@ -253,3 +253,75 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
 
     return true;
 }
+
+bool LidarBaFactor::diagnoseH1(double const *const *parameters, BaH1Sample &out) const {
+    out            = BaH1Sample{};
+    out.mode       = static_cast<int>(mode_);
+    out.num_points = static_cast<int>(num_points_);
+    out.sqrt_info  = sqrt_info_;
+
+    const int nres = num_residuals();
+    std::vector<double> residuals(static_cast<size_t>(nres), 0.0);
+    std::vector<std::vector<double>> jac_storage(num_poses_);
+    std::vector<double *> jac_ptrs(num_poses_ + 2, nullptr);
+    for (size_t b = 0; b < num_poses_; ++b) {
+        jac_storage[b].assign(static_cast<size_t>(nres) * 7, 0.0);
+        jac_ptrs[b] = jac_storage[b].data();
+    }
+    if (!Evaluate(parameters, residuals.data(), jac_ptrs.data())) {
+        return false;
+    }
+
+    double r2 = 0.0;
+    for (int i = 0; i < nres; ++i) {
+        r2 += residuals[static_cast<size_t>(i)] * residuals[static_cast<size_t>(i)];
+    }
+    out.residual_norm = std::sqrt(r2);
+
+    double j2 = 0.0;
+    for (size_t b = 0; b < num_poses_; ++b) {
+        for (double v : jac_storage[b]) {
+            j2 += v * v;
+        }
+    }
+    out.jac_fro = std::sqrt(j2);
+
+    const double *extrinsic = parameters[num_poses_];
+    const double td         = parameters[num_poses_ + 1][0];
+    Vector3d t_b_l(extrinsic[0], extrinsic[1], extrinsic[2]);
+    Quaterniond q_b_l(extrinsic[6], extrinsic[3], extrinsic[4], extrinsic[5]);
+    Matrix3d R_b_l = q_b_l.toRotationMatrix();
+
+    std::vector<Vector3d> points_w(num_points_);
+    for (size_t i = 0; i < num_points_; ++i) {
+        const size_t pi    = static_cast<size_t>(pose_index_[i]);
+        const double *pose = parameters[pi];
+        Vector3d t_w_b(pose[0], pose[1], pose[2]);
+        Quaterniond q_w_b(pose[6], pose[3], pose[4], pose[5]);
+        Matrix3d R_w_b  = q_w_b.toRotationMatrix();
+        const double dt = td - td_ref_[i];
+        Matrix3d R_b_bb = Matrix3d::Identity() + Rotation::skewSymmetric(omega_[i] * dt);
+        Vector3d p_b    = R_b_l * points_lidar_[i] + t_b_l;
+        points_w[i]     = (R_w_b * R_b_bb) * p_b + (t_w_b + vel_[i] * dt);
+    }
+    Vector3d n_w;
+    double d_w = 0.0;
+    if (!fitPlanePca(points_w, n_w, d_w)) {
+        return true;
+    }
+    double sum_abs = 0.0;
+    double max_abs = 0.0;
+    double gamma   = 0.0;
+    for (size_t i = 0; i < num_points_; ++i) {
+        const double e = n_w.dot(points_w[i]) + d_w;
+        const double a = std::fabs(e);
+        sum_abs += a;
+        max_abs = std::max(max_abs, a);
+        gamma += e * e;
+    }
+    gamma /= static_cast<double>(num_points_);
+    out.gamma        = gamma;
+    out.mean_abs_eps = sum_abs / static_cast<double>(num_points_);
+    out.max_abs_eps  = max_abs;
+    return true;
+}
