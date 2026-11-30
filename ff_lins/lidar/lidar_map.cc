@@ -557,24 +557,25 @@ void LidarMap::buildSamePlaneAssociations() {
             }
 
             // Adaptive covariance of residual Γ (eq. 14): Σ_Γ = mean(Γ_i²), i ≠ latest.
-            // Note Γ has units m² — do NOT clamp with meter-scale pairwise std (that
-            // under-weights BA by orders of magnitude and was a major bug).
-            double sigma = ba_min_adaptive_std_;
+            // Floor with eq. (7): σ_Γ >= √2 σ_ε² using the configured point-to-plane STD,
+            // so coplanar voxel neighbors cannot produce near-zero Σ and over-weight BA.
+            const double sigma_floor =
+                std::max(ba_min_adaptive_std_, std::sqrt(2.0) * point_to_plane_std_ * point_to_plane_std_);
+            double sigma = sigma_floor;
             if (!thicknesses.empty()) {
                 double sum_sq = 0.0;
                 for (double g : thicknesses) {
                     sum_sq += g * g;
                 }
                 double cov = sum_sq / static_cast<double>(thicknesses.size());
-                sigma      = std::sqrt(std::max(cov, ba_min_adaptive_std_ * ba_min_adaptive_std_));
+                sigma      = std::sqrt(std::max(cov, sigma_floor * sigma_floor));
             }
             assoc->adaptive_std = sigma;
 
             // Outlier culling (§IV.C): σ_ε from Σ_Γ = 2 (σ_ε²)²  =>  σ_ε = (Σ_Γ/2)^{1/4}
             double sigma_gamma_sq = sigma * sigma;
             double sigma_eps      = std::pow(std::max(sigma_gamma_sq / 2.0, 1e-16), 0.25);
-            // Also floor σ_ε using LiDAR noise so 3σ gate is not vanishingly tight
-            sigma_eps = std::max(sigma_eps, 0.02);
+            sigma_eps             = std::max(sigma_eps, point_to_plane_std_);
 
             std::vector<Vector3d> points_w;
             points_w.reserve(assoc->points.size());
@@ -583,18 +584,24 @@ void LidarMap::buildSamePlaneAssociations() {
                 points_w.emplace_back(kf->pose().R * obs.point_lidar + kf->pose().t);
             }
 
-            // Fit plane
-            const int npts = static_cast<int>(points_w.size());
-            Eigen::MatrixXd A(npts, 3);
-            Eigen::VectorXd b(npts);
-            for (int i = 0; i < npts; ++i) {
-                A.row(i) = points_w[i].transpose();
-                b(i)     = -1.0;
+            // PCA plane fit (stable when the plane passes near the world origin)
+            Vector3d centroid = Vector3d::Zero();
+            for (const auto &pw : points_w) {
+                centroid += pw;
             }
-            Vector3d n_raw = A.colPivHouseholderQr().solve(b);
-            double inv_n   = 1.0 / n_raw.norm();
-            Vector3d n_w   = n_raw * inv_n;
-            double d_w     = inv_n;
+            centroid /= static_cast<double>(points_w.size());
+            Eigen::Matrix3d cov_p = Eigen::Matrix3d::Zero();
+            for (const auto &pw : points_w) {
+                Vector3d d = pw - centroid;
+                cov_p += d * d.transpose();
+            }
+            Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(cov_p);
+            Vector3d n_w = eig.eigenvectors().col(0);
+            double d_w   = -n_w.dot(centroid);
+            if (n_w.dot(centroid) + d_w < 0.0) {
+                n_w = -n_w;
+                d_w = -d_w;
+            }
 
             std::vector<SamePlanePoint> inliers;
             inliers.reserve(assoc->points.size());
