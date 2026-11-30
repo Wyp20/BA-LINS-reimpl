@@ -26,10 +26,10 @@ optimizer:
     use_lidar_ba: true
     use_pairwise_lidar_factor: false
     # Extra σ_Γ floor (m²); code also floors with √2 σ_ε² from point_to_plane_std.
-    ba_min_adaptive_std: 1.0e-6
+    ba_min_adaptive_std: 1.0e-5
     # Table VI: 2nd nearest neighbor (0-based index 1)
     ba_neighbor_index: 1
-    ba_residual_mode: sqrt_gamma
+    ba_residual_mode: gamma
 
     optimize_estimate_lidar_extrinsic: true
     optimize_estimate_lidar_td: true

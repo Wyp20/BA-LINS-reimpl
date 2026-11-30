@@ -49,14 +49,19 @@ void LidarBaFactor::initParameterBlocks() {
 }
 
 void LidarBaFactor::setWeight(double sigma_gamma) {
-    // Soft floor only — do not hard-cap info (that killed adaptivity).
-    const double sg = std::max(sigma_gamma, 1e-8);
+    // Soft floors: keep adaptivity but avoid insane weights when local Γ≈0.
     if (mode_ == BaResidualMode::SqrtGamma) {
-        // r = √Γ / √σ_Γ  ⇒  r² = Γ/σ_Γ (linear in thickness)
-        sqrt_info_ = 1.0 / std::sqrt(sg);
+        const double sg = std::max(sigma_gamma, 1e-6);
+        sqrt_info_      = 1.0 / std::sqrt(sg);
+        if (sqrt_info_ > 1e3) {
+            sqrt_info_ = 1e3; // σ_√Γ >= 1e-3
+        }
     } else {
-        // r = Γ / σ_Γ
-        sqrt_info_ = 1.0 / sg;
+        const double sg = std::max(sigma_gamma, 1e-6);
+        sqrt_info_      = 1.0 / sg;
+        if (sqrt_info_ > 1e4) {
+            sqrt_info_ = 1e4; // σ_Γ >= 1e-4 (paper-era cap)
+        }
     }
 }
 
@@ -163,11 +168,13 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
         return true;
     }
 
-    // ∂Γ/∂p_i = (2/N) ε_i nᵀ ; for √Γ multiply by 1/(2√Γ)
+    // ∂Γ/∂p_i = (2/N) ε_i nᵀ ; for √Γ multiply by 1/(2√Γ).
+    // Clamp √Γ in the denominator — otherwise J → ∞ as Γ→0 and Ceres blows up (seen as
+    // km-scale Z drift on 120s with uncapped 1/(2√Γ)).
     const double inv_n = 1.0 / static_cast<double>(num_points_);
     double dres_dgamma = sqrt_info_;
     if (mode_ == BaResidualMode::SqrtGamma) {
-        dres_dgamma = sqrt_info_ * 0.5 / std::max(sqrt_gamma, 1e-8);
+        dres_dgamma = sqrt_info_ * 0.5 / std::max(sqrt_gamma, 1e-4);
     }
 
     for (size_t pi = 0; pi < num_poses_; ++pi) {

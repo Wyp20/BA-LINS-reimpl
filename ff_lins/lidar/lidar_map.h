@@ -136,8 +136,9 @@ private:
     // Paper ablation (Table VI): 2nd nearest neighbor works best (0-based index 1).
     // Set to -1 to use all five neighbors per keyframe (stronger plane, heavier factor).
     int ba_neighbor_index_{1};
-    // 0 = Γ/σ_Γ, 1 = √Γ/√σ_Γ (default; route diagnosis H1).
-    int ba_residual_mode_{1};
+    // 0 = Γ/σ_Γ (paper; default — √Γ 120s blew Z without extra clamps),
+    // 1 = √Γ/√σ_Γ (H1 ablation; needs J clamp + info cap).
+    int ba_residual_mode_{0};
 
     size_t window_size_;
 

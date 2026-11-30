@@ -579,34 +579,30 @@ void LidarMap::buildSamePlaneAssociations() {
                 continue;
             }
 
-            // Adaptive Σ_Γ (eq. 14): sample variance of local Γ_i (i ≠ latest).
-            // Prior RMS mean(Γ_i²) treated non-zero mean thickness as noise — too large.
-            const double sigma_floor = std::max(ba_min_adaptive_std_, 1e-8);
+            // Adaptive Σ_Γ (paper eq. 14 OCR): Σ_Γ = 1/(N-1) Σ_{i≠latest} Γ_i²
+            // (= second moment / RMS² of local thicknesses). Sample-variance-about-mean
+            // was tried and collapsed σ→~1e-3, over-weighting √Γ → Z blow-up on 120s.
+            // Soft floor only; do NOT clamp association σ_ε to pairwise 0.1 m.
+            const double sigma_floor = std::max(ba_min_adaptive_std_, 1e-6);
             double sigma             = sigma_floor;
-            if (thicknesses.size() >= 2) {
-                double mean_g = 0.0;
+            if (!thicknesses.empty()) {
+                double sum_sq = 0.0;
                 for (double g : thicknesses) {
-                    mean_g += g;
+                    sum_sq += g * g;
                 }
-                mean_g /= static_cast<double>(thicknesses.size());
-                double var = 0.0;
-                for (double g : thicknesses) {
-                    const double dg = g - mean_g;
-                    var += dg * dg;
-                }
-                var /= static_cast<double>(thicknesses.size() - 1); // sample variance
-                sigma = std::sqrt(std::max(var, sigma_floor * sigma_floor));
-            } else if (thicknesses.size() == 1) {
-                // Single sample: fall back to |Γ| as scale (non-zero thickness).
-                sigma = std::max(std::abs(thicknesses[0]), sigma_floor);
+                // N-1 in the paper when N = |𝒦|; here thicknesses already exclude latest.
+                const double denom = std::max(static_cast<double>(thicknesses.size()), 1.0);
+                double cov         = sum_sq / denom;
+                sigma              = std::sqrt(std::max(cov, sigma_floor * sigma_floor));
             }
             assoc->adaptive_std = sigma;
 
-            // Outlier culling (§IV.C): Σ_Γ = 2 σ_ε⁴  =>  σ_ε = (Σ_Γ/2)^{1/4}
-            // Do NOT floor with pairwise 0.1 m — that kills BA adaptivity (H2).
+            // Outlier culling (§IV.C): Σ_Γ = 2 σ_ε⁴  =>  σ_ε = (Σ_Γ/2)^{1/4}.
+            // Floor cull gate with pairwise 0.1 m (FF-LINS plane check scale) — does NOT
+            // feed into factor √info (assoc->adaptive_std stays adaptive).
             double sigma_gamma_sq = sigma * sigma;
             double sigma_eps      = std::pow(std::max(sigma_gamma_sq / 2.0, 1e-16), 0.25);
-            sigma_eps             = std::max(sigma_eps, 1e-3);
+            sigma_eps             = std::max(sigma_eps, point_to_plane_std_);
 
             std::vector<Vector3d> points_w;
             points_w.reserve(assoc->points.size());
