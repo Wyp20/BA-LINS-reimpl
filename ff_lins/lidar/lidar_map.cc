@@ -24,6 +24,7 @@
 
 #include "common/logging.h"
 #include "common/misc.h"
+#include "common/rotation.h"
 #include "common/timecost.h"
 
 #include <tbb/tbb.h>
@@ -37,7 +38,10 @@
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <limits>
+#include <numeric>
 #include <unordered_set>
+#include <vector>
 
 namespace lidar {
 
@@ -83,6 +87,9 @@ LidarMap::LidarMap(const string &configfile, const string &outputpath) {
     if (config["optimizer"]["ba_complement_pairwise"]) {
         ba_complement_pairwise_ = config["optimizer"]["ba_complement_pairwise"].as<bool>();
     }
+    if (config["optimizer"]["ba_assoc_pose_refine"]) {
+        ba_assoc_pose_refine_ = config["optimizer"]["ba_assoc_pose_refine"].as<bool>();
+    }
     if (config["optimizer"]["ba_floor_std_scale"]) {
         ba_floor_std_scale_ = config["optimizer"]["ba_floor_std_scale"].as<double>();
     }
@@ -99,7 +106,11 @@ LidarMap::LidarMap(const string &configfile, const string &outputpath) {
     lidar_frame_rate_             = config["lidar"]["frame_rate"].as<double>();
     plane_estimation_threshold_   = config["lidar"]["plane_estimation_threshold"].as<double>();
     minimum_keyframe_translation_ = config["lidar"]["minimum_keyframe_translation"].as<double>();
-    point_filter_num_             = config["lidar"]["point_filter_num"].as<int>();
+    if (config["lidar"]["minimum_keyframe_rotation_deg"]) {
+        minimum_keyframe_rotation_ =
+            config["lidar"]["minimum_keyframe_rotation_deg"].as<double>() * D2R;
+    }
+    point_filter_num_ = config["lidar"]["point_filter_num"].as<int>();
     is_save_pointcloud_           = config["lidar"]["is_save_pointcloud"].as<bool>();
     if (is_save_pointcloud_) {
         pcd_file_ = outputpath + "/lins_map.pcd";
@@ -133,7 +144,7 @@ bool LidarMap::keyframeSelection(LidarFrame::Ptr frame) {
 
     if ((stat_keyframe_interval_ > MAXIMUM_KEYFRAME_INTERVAL) ||
         (stat_keyframe_translation_ > minimum_keyframe_translation_) ||
-        (stat_keyframe_rotation_ > MINIMUM_KEYFRAME_ROTATION)) {
+        (stat_keyframe_rotation_ > minimum_keyframe_rotation_)) {
 
         // 设置为关键帧, 附加帧清零
         frame->setKeyFrame();
@@ -370,7 +381,7 @@ bool LidarMap::lidarFrameProcessing(const IntegrationState &state, const Pose &p
 }
 
 int LidarMap::findFeaturesInMap(ikd_Tree::KD_TREE<PointType>::Ptr ikdtree, LidarFrame::Ptr ref_frame,
-                                LidarFrame::Ptr cur_frame) {
+                                LidarFrame::Ptr cur_frame, F2fRefStats *stats) {
 
     auto pointcloud_lidar = cur_frame->pointCloudLidar();
     auto pointcloud_world = cur_frame->pointCloudWorld();
@@ -392,6 +403,8 @@ int LidarMap::findFeaturesInMap(ikd_Tree::KD_TREE<PointType>::Ptr ikdtree, Lidar
 
     vector<int> feature_types(points_size, 0);
     vector<int> feature_covered(points_size, 0);
+    vector<int> feature_in_radius(points_size, 0);
+    vector<double> feature_nn(points_size, 0.0);
     auto finding_function = [&](const tbb::blocked_range<size_t> &range) {
         for (size_t k = range.begin(); k != range.end(); k++) {
             const PointType &world = pointcloud_world->points[k];
@@ -418,6 +431,8 @@ int LidarMap::findFeaturesInMap(ikd_Tree::KD_TREE<PointType>::Ptr ikdtree, Lidar
                 feature_covered[k] = 1;
 
                 if (point_square_distance.back() < MAXIMUM_SEARCH_SQUARE_DISTANCE) {
+                    feature_in_radius[k] = 1;
+                    feature_nn[k]        = std::sqrt(static_cast<double>(point_square_distance.back()));
                     // 拟合平面
                     bool is_plane =
                         PointCloudCommon::planeEstimation(nearest_points, plane_estimation_threshold_,
@@ -459,7 +474,114 @@ int LidarMap::findFeaturesInMap(ikd_Tree::KD_TREE<PointType>::Ptr ikdtree, Lidar
     cur_frame->setNumFeatures(num_features);
     cur_frame->setNumCovered(num_covered);
 
+    if (stats) {
+        stats->planes    = num_features;
+        stats->covered   = num_covered;
+        stats->in_radius = std::accumulate(feature_in_radius.begin(), feature_in_radius.end(), 0);
+        stats->sum_nn    = std::accumulate(feature_nn.begin(), feature_nn.end(), 0.0);
+        stats->map_pts   = 0;
+        if (ref_frame->pointCloudMap() && !ref_frame->pointCloudMap()->empty()) {
+            stats->map_pts = ref_frame->pointCloudMap()->size();
+        }
+    }
+
     return num_features;
+}
+
+bool LidarMap::refineCurrentPoseAgainstRef(LidarFrame::Ptr ref_frame, LidarFrame::Ptr cur_frame) {
+    if (!ref_frame || !cur_frame || !cur_frame->pointCloudLidar()) {
+        return false;
+    }
+    const auto &features     = ref_frame->features();
+    const auto &points_lidar = cur_frame->pointCloudLidar()->points;
+    if (features.size() != points_lidar.size() || features.empty()) {
+        return false;
+    }
+
+    Pose pose_c = cur_frame->pose();
+    const Pose &pose_r = ref_frame->pose();
+    Pose pose_rw;
+    pose_rw.R = pose_r.R.transpose();
+    pose_rw.t = -pose_rw.R * pose_r.t;
+
+    const double huber = point_to_plane_std_;
+    double last_cost   = std::numeric_limits<double>::infinity();
+    int used           = 0;
+
+    for (int iter = 0; iter < 6; ++iter) {
+        Eigen::Matrix<double, 6, 6> H = Eigen::Matrix<double, 6, 6>::Zero();
+        Eigen::Matrix<double, 6, 1> b = Eigen::Matrix<double, 6, 1>::Zero();
+        double cost                  = 0.0;
+        used                         = 0;
+
+        for (size_t k = 0; k < features.size(); ++k) {
+            const auto &feature = features[k];
+            if (!feature || feature->featureType() != LidarFeature::FEATURE_PLANE || feature->isOutlier()) {
+                continue;
+            }
+            const Vector3d p_l = points_lidar[k].getVector3fMap().cast<double>();
+            const Vector3d p_w = pose_c.R * p_l + pose_c.t;
+            const Vector3d p_r = pose_rw.R * p_w + pose_rw.t;
+            const Vector3d &n  = feature->unitNormalVector();
+            const double r     = n.dot(p_r) + feature->normInverse();
+
+            // Weight: Huber on residual / σ
+            const double abs_r = std::fabs(r);
+            double w           = 1.0;
+            if (abs_r > huber) {
+                w = huber / abs_r;
+            }
+
+            // Left perturbation on cur pose: p_w' ≈ δθ×(R p_l) + R p_l + t + δt
+            // ⇒ dp_w/dδθ = -[R p_l]_× , dp_w/dδt = I ; dp_r = R_rw dp_w
+            const Vector3d Rp   = pose_c.R * p_l;
+            Eigen::Matrix<double, 1, 6> J;
+            const Vector3d n_w  = pose_rw.R.transpose() * n; // n^T R_rw = (R_rw^T n)^T
+            J.block<1, 3>(0, 0) = -n_w.transpose() * Rotation::skewSymmetric(Rp);
+            J.block<1, 3>(0, 3) = n_w.transpose();
+
+            H += w * J.transpose() * J;
+            b += w * J.transpose() * r;
+            cost += w * r * r;
+            ++used;
+        }
+
+        if (used < 30) {
+            return false;
+        }
+
+        H.diagonal().array() += 1e-6;
+        Eigen::Matrix<double, 6, 1> dx = H.ldlt().solve(-b);
+        if (!dx.allFinite()) {
+            return false;
+        }
+
+        const double dtheta = dx.head<3>().norm();
+        const double dtrans = dx.tail<3>().norm();
+        pose_c.R            = Rotation::rotvec2quaternion(dx.head<3>()).toRotationMatrix() * pose_c.R;
+        pose_c.t += dx.tail<3>();
+
+        if (cost > last_cost * 1.001 && iter > 0) {
+            break;
+        }
+        last_cost = cost;
+        if (dtheta < 1e-5 && dtrans < 1e-5) {
+            break;
+        }
+    }
+
+    // Apply refined pose + world cloud (association prior only; optimizer still owns states).
+    const Pose pose_before = cur_frame->pose();
+    Eigen::AngleAxisd dR(pose_before.R.transpose() * pose_c.R);
+    const double d_yaw  = Rotation::matrix2euler(pose_before.R.transpose() * pose_c.R).z() * R2D;
+    const double d_t    = (pose_c.t - pose_before.t).norm();
+    cur_frame->setPose(pose_c);
+    PointCloudCommon::pointCloudProjection(pose_c, cur_frame->pointCloudLidar(), cur_frame->pointCloudWorld());
+
+    LOGI << "H3 pose-refine vs nearest KF used=" << used << " d_t=" << d_t << " m d_yaw=" << d_yaw
+         << " deg |omega|=" << cur_frame->angularVelocity().norm() << " t=" << Logging::doubleData(cur_frame->stamp());
+    (void)dR;
+    return true;
 }
 
 bool LidarMap::addNewPointCloudToMap(PointCloudPtr map_pointcloud) {
@@ -487,13 +609,23 @@ bool LidarMap::updateLidarFeaturesInMap() {
     vector<int> frame_features(keyframes_.size());
     size_t frame_size = keyframes_.size();
     auto cur_frame    = keyframes_.back();
+    std::vector<F2fRefStats> ref_stats(frame_size > 0 ? frame_size - 1 : 0);
+
+    // H3: refine INS prior on nearest KF F2F before projecting into older maps.
+    // Keeps paper FF gates / min_kf=5; only improves the association pose seed.
+    if (use_lidar_ba_ && ba_assoc_pose_refine_ && frame_size >= 2) {
+        auto nearest   = keyframes_[frame_size - 2];
+        auto ikdtree_n = lidar_frame_map_[nearest->id()];
+        findFeaturesInMap(ikdtree_n, nearest, cur_frame, nullptr);
+        refineCurrentPoseAgainstRef(nearest, cur_frame);
+    }
 
     auto updating_function = [&](const tbb::blocked_range<size_t> &range) {
         for (size_t k = range.begin(); k != range.end(); k++) {
             auto ref_frame = keyframes_[k];
 
             auto ikdtree      = lidar_frame_map_[ref_frame->id()];
-            frame_features[k] = findFeaturesInMap(ikdtree, ref_frame, cur_frame);
+            frame_features[k] = findFeaturesInMap(ikdtree, ref_frame, cur_frame, &ref_stats[k]);
         }
     };
     tbb::parallel_for(tbb::blocked_range<size_t>(0, frame_size - 1), updating_function);
@@ -525,6 +657,32 @@ bool LidarMap::updateLidarFeaturesInMap() {
          << "update map cost " << stat_update_feature_timecost_ << " ms"
          << ", BA associations " << cur_frame->samePlaneAssociations().size()
          << " f2f_planes=[" << f2f_hist << "]";
+
+    // H3 geometry: relative pose + search funnel per ref (oldest→newest).
+    if (!ref_stats.empty()) {
+        std::string geom;
+        for (size_t i = 0; i < ref_stats.size(); ++i) {
+            const auto &ref = keyframes_[i];
+            const Vector3d dt = cur_frame->pose().t - ref->pose().t;
+            Eigen::AngleAxisd aa(ref->pose().R.transpose() * cur_frame->pose().R);
+            const double rel_yaw =
+                Rotation::matrix2euler(ref->pose().R.transpose() * cur_frame->pose().R).z() * R2D;
+            const double med_nn =
+                (ref_stats[i].in_radius > 0) ? (ref_stats[i].sum_nn / ref_stats[i].in_radius) : -1.0;
+            if (i) {
+                geom += " | ";
+            }
+            geom += "r" + std::to_string(i) + ":dt=" + Logging::doubleData(dt.norm()) +
+                    " dyaw=" + Logging::doubleData(rel_yaw) + " map=" + std::to_string(ref_stats[i].map_pts) +
+                    " cov=" + std::to_string(ref_stats[i].covered) +
+                    " rad=" + std::to_string(ref_stats[i].in_radius) +
+                    " pl=" + std::to_string(ref_stats[i].planes) +
+                    " nn=" + Logging::doubleData(med_nn);
+            (void)aa;
+        }
+        LOGI << "H3geom t=" << Logging::doubleData(cur_frame->stamp())
+             << " omega=" << cur_frame->angularVelocity().norm() << " " << geom;
+    }
 
     return true;
 }
