@@ -125,8 +125,11 @@ private:
     double minimum_keyframe_translation_;
     int point_filter_num_;
     bool use_lidar_ba_{true};
-    bool use_pairwise_lidar_factor_{false}; // ablation / fallback
-    double ba_min_adaptive_std_{0.01};
+    bool use_pairwise_lidar_factor_{false}; // paper: BA replaces pairwise
+    // Floor for σ_Γ (residual Γ has units m²). ~1e-6 ≈ σ_ε~0.03 m.
+    double ba_min_adaptive_std_{1e-6};
+    // Paper ablation (Table VI): 2nd nearest neighbor works best (0-based index 1).
+    int ba_neighbor_index_{1};
 
     size_t window_size_;
 

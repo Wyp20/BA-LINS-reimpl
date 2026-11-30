@@ -391,7 +391,12 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
         }
     }
 
-    if (lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa()) {
+    // Match addLidarFactors: pairwise only for ablation / non-BA / BA bootstrap.
+    // When BA associations exist, do not double-count pairwise into the prior.
+    const bool marg_pairwise =
+        lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
+        cur_frame->samePlaneAssociations().empty();
+    if (marg_pairwise) {
         for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
             auto ref_frame = lidar_map_->keyframes()[i];
             if (MISC::isTheSameTimeNode(ref_frame->stamp(), last_time, MISC::MINIMUM_TIME_INTERVAL) ||
@@ -561,12 +566,12 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
         }
     }
 
-    // Pairwise F2F factors: FF-LINS baseline, ablation, or safety when the
-    // window is too short for ≥5-frame BA associations / BA returned nothing.
+    // Pairwise F2F: FF-LINS baseline / ablation. Paper BA-LINS replaces pairwise
+    // once BA associations exist; keep pairwise only while the window is too
+    // short or BA produced no factors (bootstrap).
     const bool need_pairwise =
         lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
-        residual_block.empty() ||
-        lidar_map_->keyframes().size() < static_cast<size_t>(lidar::LidarMap::kMinSamePlanePoints);
+        (lidar_map_->useLidarBa() && residual_block.empty());
     if (need_pairwise) {
         for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
             auto ref_frame = lidar_map_->keyframes()[i];
@@ -632,7 +637,7 @@ void Optimizer::addImuFactors(ceres::Problem &problem, deque<StateData> &stateda
 }
 
 ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, LidarResiduals &residual_ids) {
-    static double chi2_threshold = 3.841; // 0.05
+    static double chi2_threshold = 3.841; // 0.05, 1-DoF (pairwise point-to-plane)
 
     size_t residual_size = residual_ids.size();
     ResidualOutliers outlier_ids(residual_size);
@@ -641,6 +646,14 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
         for (size_t k = range.begin(); k != range.end(); k++) {
             const auto &residual_id = residual_ids[k].first;
             const auto &feature     = residual_ids[k].second;
+
+            // BA factors use thickness residual Γ/σ_Γ (not unit Gaussian point-to-plane);
+            // skip χ² gating for them (feature == nullptr). Two-step BA robustness is
+            // handled via association outlier culling + Huber.
+            if (!feature) {
+                outlier_ids[k] = std::make_pair(residual_id, false);
+                continue;
+            }
 
             // 获取参数块和CostFunction
             vector<double *> parameter_blocks;
@@ -655,9 +668,7 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
             bool is_outlier = false;
             double cost     = residual * residual;
             if (cost > chi2_threshold) {
-                if (feature) {
-                    feature->setOutlier();
-                }
+                feature->setOutlier();
                 is_outlier = true;
             }
             outlier_ids[k] = std::make_pair(residual_id, is_outlier);

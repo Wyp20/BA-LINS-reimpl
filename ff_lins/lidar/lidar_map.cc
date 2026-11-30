@@ -55,6 +55,9 @@ LidarMap::LidarMap(const string &configfile, const string &outputpath) {
     if (config["optimizer"]["ba_min_adaptive_std"]) {
         ba_min_adaptive_std_ = config["optimizer"]["ba_min_adaptive_std"].as<double>();
     }
+    if (config["optimizer"]["ba_neighbor_index"]) {
+        ba_neighbor_index_ = config["optimizer"]["ba_neighbor_index"].as<int>();
+    }
 
     // 点云处理参数
 
@@ -516,12 +519,22 @@ void LidarMap::buildSamePlaneAssociations() {
                     continue;
                 }
 
+                // Paper §V.E / Table VI: 2nd-nearest neighbor is preferred over the closest.
+                const auto &nn = feature->nearestPoints();
+                int nn_idx     = ba_neighbor_index_;
+                if (nn_idx < 0) {
+                    nn_idx = 0;
+                }
+                if (nn_idx >= static_cast<int>(nn.size())) {
+                    nn_idx = static_cast<int>(nn.size()) - 1;
+                }
+
                 SamePlanePoint obs;
-                obs.keyframe_index = i;
-                obs.point_lidar    = feature->nearestPoints().front().getVector3fMap().cast<double>();
-                obs.velocity       = ref_frame->velocity();
-                obs.omega          = ref_frame->angularVelocity();
-                obs.time_delay     = ref_frame->timeDelay();
+                obs.keyframe_index  = i;
+                obs.point_lidar     = nn[static_cast<size_t>(nn_idx)].getVector3fMap().cast<double>();
+                obs.velocity        = ref_frame->velocity();
+                obs.omega           = ref_frame->angularVelocity();
+                obs.time_delay      = ref_frame->timeDelay();
                 obs.plane_thickness = feature->planeThickness();
                 assoc->points.push_back(obs);
                 thicknesses.push_back(obs.plane_thickness);
@@ -543,9 +556,10 @@ void LidarMap::buildSamePlaneAssociations() {
                 continue;
             }
 
-            // Adaptive covariance from non-latest plane thicknesses (eq. 14):
-            // Σ = mean(Γ_i^2), i ≠ latest
-            double sigma = point_to_plane_std_;
+            // Adaptive covariance of residual Γ (eq. 14): Σ_Γ = mean(Γ_i²), i ≠ latest.
+            // Note Γ has units m² — do NOT clamp with meter-scale pairwise std (that
+            // under-weights BA by orders of magnitude and was a major bug).
+            double sigma = ba_min_adaptive_std_;
             if (!thicknesses.empty()) {
                 double sum_sq = 0.0;
                 for (double g : thicknesses) {
@@ -556,10 +570,11 @@ void LidarMap::buildSamePlaneAssociations() {
             }
             assoc->adaptive_std = sigma;
 
-            // Outlier culling in world frame using current keyframe lidar poses (paper §IV.C)
-            // σ_ε from Σ_Γ = 2 (σ_ε^2)^2  =>  σ_ε = (Σ_Γ / 2)^{1/4}
+            // Outlier culling (§IV.C): σ_ε from Σ_Γ = 2 (σ_ε²)²  =>  σ_ε = (Σ_Γ/2)^{1/4}
             double sigma_gamma_sq = sigma * sigma;
-            double sigma_eps      = std::pow(std::max(sigma_gamma_sq / 2.0, 1e-12), 0.25);
+            double sigma_eps      = std::pow(std::max(sigma_gamma_sq / 2.0, 1e-16), 0.25);
+            // Also floor σ_ε using LiDAR noise so 3σ gate is not vanishingly tight
+            sigma_eps = std::max(sigma_eps, 0.02);
 
             std::vector<Vector3d> points_w;
             points_w.reserve(assoc->points.size());
