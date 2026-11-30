@@ -28,6 +28,7 @@
 
 #include "lidar/pointcloud.h"
 
+#include <algorithm>
 #include <iostream>
 #include <unordered_map>
 #include <unordered_set>
@@ -65,6 +66,9 @@ Optimizer::Optimizer(const string &configfile, std::shared_ptr<IntegrationParame
     optimize_estimate_lidar_extrinsic_ = config["optimizer"]["optimize_estimate_lidar_extrinsic"].as<bool>();
     optimize_estimate_lidar_td_        = config["optimizer"]["optimize_estimate_lidar_td"].as<bool>();
     optimize_lidar_extrinsic_accurate_ = config["optimizer"]["optimize_lidar_extrinsic_accurate"].as<bool>();
+    if (config["optimizer"]["ba_extrinsic_freeze_after"]) {
+        ba_extrinsic_freeze_after_ = config["optimizer"]["ba_extrinsic_freeze_after"].as<int>();
+    }
 
     gb_prior_std_ = config["imu"]["gb_prior_std"].as<double>() * D2R / 3600.0;
     ab_prior_std_ = config["imu"]["ab_prior_std"].as<double>() * 1.0e-5;
@@ -79,6 +83,7 @@ Optimizer::Optimizer(const string &configfile, std::shared_ptr<IntegrationParame
     memcpy(extrinsic_b_l_, t_b_l.data(), sizeof(double) * 3);
     memcpy(extrinsic_b_l_ + 3, q_b_l.coeffs().data(), sizeof(double) * 4); // x, y, z, w
     extrinsic_b_l_[7] = td_b_l;
+    extrinsic_calib_z_ = t_b_l.z();
 
     // 统计参数
     iterations_.resize(2);
@@ -134,6 +139,10 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
     }
     LOGI << msg << " factors";
 
+    // Snapshot extrinsic before 1st LM: high-|ω| windows can walk t_z before χ².
+    double extrinsic_snap[8];
+    memcpy(extrinsic_snap, extrinsic_b_l_, sizeof(extrinsic_snap));
+
     // 第一次优化
     {
         timecost.restart();
@@ -146,26 +155,54 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
         timecosts_[0]  = timecost.costInMillisecond();
     }
 
-    // 粗差检测和剔除
+    // 粗差检测和剔除 (paper two-step) — full BA χ², no keep-floor (floor undid yaw).
+    int num_outliers = 0;
+    int ba_total     = 0;
+    int ba_removed   = 0;
     {
-        // Detect outlier lidar factors
         ResidualOutliers lidar_outliers;
         lidar_outliers = lidarOutlierCullingByChi2(problem, lidar_residuals);
 
-        int num_outliers = 0;
-        // Remove factors only
-        for (const auto &outlier : lidar_outliers) {
-            if (outlier.second) {
-                problem.RemoveResidualBlock(outlier.first);
-                num_outliers++;
+        for (size_t k = 0; k < lidar_residuals.size(); ++k) {
+            if (lidar_residuals[k].second == nullptr) {
+                ++ba_total;
+            }
+            if (!lidar_outliers[k].second) {
+                continue;
+            }
+            problem.RemoveResidualBlock(lidar_outliers[k].first);
+            ++num_outliers;
+            if (lidar_residuals[k].second == nullptr) {
+                ++ba_removed;
             }
         }
         outliers_[2] = num_outliers;
-        LOGI << "Remove " << num_outliers << " lidar outliers factors";
+        if (ba_total > 0) {
+            ++ba_windows_with_factors_;
+        }
+        LOGI << "Remove " << num_outliers << " lidar outliers factors (BA removed " << ba_removed << "/"
+             << ba_total << ")";
     }
 
     // 第二次优化
     {
+        // After χ² on a thin BA set (sharp-turn association collapse), restore
+        // extrinsic/td from pre-1st-LM and freeze them + IMU biases for the 2nd
+        // solve so Z/extrinsic do not walk on floor-heavy leftovers. Poses from
+        // 1st LM (yaw) stay; χ² still culls bad BA.
+        const int ba_remaining = ba_total - ba_removed;
+        const bool thin_ba     = (ba_total > 0) && (ba_remaining < 160);
+        if (thin_ba) {
+            memcpy(extrinsic_b_l_, extrinsic_snap, sizeof(extrinsic_snap));
+            problem.SetParameterBlockConstant(extrinsic_b_l_);
+            problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
+            for (auto &statedata : statedatalist) {
+                problem.SetParameterBlockConstant(statedata.mix);
+            }
+            LOGI << "Restore+freeze extrinsic/td/biases for 2nd optimize (ba_rem=" << ba_remaining
+                 << "/" << ba_total << ")";
+        }
+
         // 第二次迭代次数
         options.max_num_iterations = second_num_iterations;
 
@@ -195,6 +232,17 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
 }
 
 void Optimizer::updateParametersFromOptimizer(const deque<double> &timelist, const deque<StateData> &statedatalist) {
+    // Clamp extrinsic Z near CAD/init — thin-BA χ² leftovers otherwise walk Z.
+    constexpr double kZClamp = 0.04; // m
+    if (std::fabs(extrinsic_b_l_[2] - extrinsic_calib_z_) > kZClamp) {
+        const double z_old = extrinsic_b_l_[2];
+        extrinsic_b_l_[2] =
+            std::clamp(extrinsic_b_l_[2], extrinsic_calib_z_ - kZClamp, extrinsic_calib_z_ + kZClamp);
+        LOGW << "Clamp extrinsic Z " << Logging::doubleData(z_old) << " -> "
+             << Logging::doubleData(extrinsic_b_l_[2]) << " (calib "
+             << Logging::doubleData(extrinsic_calib_z_) << ")";
+    }
+
     // 先更新外参
     Pose pose_b_l;
     pose_b_l.t[0] = extrinsic_b_l_[0];
@@ -526,18 +574,23 @@ void Optimizer::addLidarParameters(ceres::Problem &problem) {
     // 外参参数化
     ceres::Manifold *manifold = new PoseManifold();
     problem.AddParameterBlock(extrinsic_b_l_, 7, manifold);
-    if (!optimize_estimate_lidar_extrinsic_ || !lidar_map_->isWindowFull()) {
+    const bool freeze_ext_late =
+        (ba_extrinsic_freeze_after_ > 0) && (ba_windows_with_factors_ >= ba_extrinsic_freeze_after_);
+    if (!optimize_estimate_lidar_extrinsic_ || !lidar_map_->isWindowFull() || freeze_ext_late) {
         problem.SetParameterBlockConstant(extrinsic_b_l_);
     }
 
     // 时间偏移
     problem.AddParameterBlock(&extrinsic_b_l_[7], 1);
-    if (!optimize_estimate_lidar_td_ || !lidar_map_->isWindowFull()) {
+    if (!optimize_estimate_lidar_td_ || !lidar_map_->isWindowFull() || freeze_ext_late) {
         problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
     } else {
         if (lidar_map_->keyframes().back()->velocity().norm() < MINIMUM_SPEED_ESTIMATE_LIDAR_TD) {
             problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
         }
+    }
+    if (freeze_ext_late && ba_windows_with_factors_ == ba_extrinsic_freeze_after_) {
+        LOGI << "BA extrinsic/td frozen after " << ba_extrinsic_freeze_after_ << " BA windows";
     }
 }
 
@@ -826,6 +879,9 @@ void Optimizer::constructPrior(const StateData &statedata, bool is_zero_velocity
             extrinsic_lidar_prior_std_[k + 0] = pos_prior_std;
             extrinsic_lidar_prior_std_[k + 3] = att_prior_std;
         }
+        // Tighter Z extrinsic prior: BA χ² can leave floor-heavy factors that pull t_z
+        // and integrate into world-Z e2e. Keep XY at nominal prior.
+        extrinsic_lidar_prior_std_[2] = std::min(pos_prior_std, 0.03);
     }
 
     is_use_prior_ = true;
