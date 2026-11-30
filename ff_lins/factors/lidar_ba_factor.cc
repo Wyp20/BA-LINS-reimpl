@@ -55,12 +55,13 @@ void LidarBaFactor::initParameterBlocks() {
 void LidarBaFactor::setWeight(double sigma_gamma) {
     if (mode_ == BaResidualMode::StackedEps) {
         // σ_ε from eq.7: Σ_Γ = 2 σ_ε⁴  =>  σ_ε = (Σ_Γ/2)^{1/4}
-        const double sg      = std::max(sigma_gamma, 1e-6);
-        double sigma_eps     = std::pow(sg * sg / 2.0, 0.25);
-        sigma_eps            = std::max(sigma_eps, 1e-3);
-        sqrt_info_           = 1.0 / sigma_eps;
+        // Keep adaptive σ_ε (floor 1e-3). √N-softening + 0.05 floor diverged on 120s.
+        const double sg  = std::max(sigma_gamma, 1e-6);
+        double sigma_eps = std::pow(sg * sg / 2.0, 0.25);
+        sigma_eps        = std::max(sigma_eps, 1e-3);
+        sqrt_info_       = 1.0 / sigma_eps;
         if (sqrt_info_ > 1e3) {
-            sqrt_info_ = 1e3; // σ_ε >= 1e-3
+            sqrt_info_ = 1e3;
         }
     } else if (mode_ == BaResidualMode::SqrtGamma) {
         const double sg = std::max(sigma_gamma, 1e-6);
