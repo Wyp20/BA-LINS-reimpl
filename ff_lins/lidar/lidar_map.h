@@ -86,9 +86,12 @@ public:
         return use_pairwise_lidar_factor_;
     }
 
-    // 0 = Γ, 1 = √Γ (see BaResidualMode).
     int baResidualMode() const {
         return ba_residual_mode_;
+    }
+
+    bool baMarginalize() const {
+        return ba_marginalize_;
     }
 
     // Minimum keyframes (incl. latest) for a valid BA association (paper: ≥5).
@@ -136,9 +139,10 @@ private:
     // Paper ablation (Table VI): 2nd nearest neighbor works best (0-based index 1).
     // Set to -1 to use all five neighbors per keyframe (stronger plane, heavier factor).
     int ba_neighbor_index_{1};
-    // 0 = Γ/σ_Γ (paper; default — √Γ 120s blew Z without extra clamps),
-    // 1 = √Γ/√σ_Γ (H1 ablation; needs J clamp + info cap).
+    // 0 = Γ, 1 = √Γ, 2 = stacked ε (M3). Default Γ.
     int ba_residual_mode_{0};
+    // If false, BA factors are window-only (not marginalized) — H4 probe.
+    bool ba_marginalize_{true};
 
     size_t window_size_;
 

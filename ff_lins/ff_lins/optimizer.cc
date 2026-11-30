@@ -335,8 +335,9 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
 
     auto loss_function = std::make_shared<ceres::HuberLoss>(1.0);
 
-    // BA-LINS scalar Γ factors that involve the marginalized keyframe(s)
-    if (lidar_map_->useLidarBa()) {
+    // BA-LINS factors that involve the marginalized keyframe(s).
+    // H4 probe: ba_marginalize=false → window-only BA (pairwise still marg'd if used).
+    if (lidar_map_->useLidarBa() && lidar_map_->baMarginalize()) {
         for (const auto &assoc : cur_frame->samePlaneAssociations()) {
             if (!assoc || !assoc->valid ||
                 static_cast<int>(assoc->points.size()) < lidar::LidarMap::kMinSamePlanePoints) {
@@ -394,7 +395,12 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
                 static_cast<int>(kf_to_slot.size()) < lidar::LidarMap::kMinSamePlanePoints) {
                 continue;
             }
-            const auto mode = (lidar_map_->baResidualMode() == 0) ? BaResidualMode::Gamma : BaResidualMode::SqrtGamma;
+            BaResidualMode mode = BaResidualMode::Gamma;
+            if (lidar_map_->baResidualMode() == 1) {
+                mode = BaResidualMode::SqrtGamma;
+            } else if (lidar_map_->baResidualMode() == 2) {
+                mode = BaResidualMode::StackedEps;
+            }
             auto factor = std::make_shared<LidarBaFactor>(points_lidar, pose_index, vels, omegas, tds,
                                                           pose_blocks.size(), assoc->adaptive_std, mode);
             std::vector<double *> parameter_blocks = pose_blocks;
@@ -577,7 +583,12 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
                 continue;
             }
 
-            const auto mode = (lidar_map_->baResidualMode() == 0) ? BaResidualMode::Gamma : BaResidualMode::SqrtGamma;
+            BaResidualMode mode = BaResidualMode::Gamma;
+            if (lidar_map_->baResidualMode() == 1) {
+                mode = BaResidualMode::SqrtGamma;
+            } else if (lidar_map_->baResidualMode() == 2) {
+                mode = BaResidualMode::StackedEps;
+            }
             auto *factor =
                 new LidarBaFactor(points_lidar, pose_index, vels, omegas, tds, pose_blocks.size(),
                                   assoc->adaptive_std, mode);

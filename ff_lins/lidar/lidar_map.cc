@@ -60,13 +60,23 @@ LidarMap::LidarMap(const string &configfile, const string &outputpath) {
         ba_neighbor_index_ = config["optimizer"]["ba_neighbor_index"].as<int>();
     }
     if (config["optimizer"]["ba_residual_mode"]) {
-        // string "sqrt_gamma"|"gamma" or int 0/1
         try {
             ba_residual_mode_ = config["optimizer"]["ba_residual_mode"].as<int>();
         } catch (...) {
             const auto s = config["optimizer"]["ba_residual_mode"].as<std::string>();
-            ba_residual_mode_ = (s == "gamma" || s == "Gamma") ? 0 : 1;
+            if (s == "gamma" || s == "Gamma") {
+                ba_residual_mode_ = 0;
+            } else if (s == "sqrt_gamma" || s == "SqrtGamma") {
+                ba_residual_mode_ = 1;
+            } else if (s == "stacked_eps" || s == "StackedEps" || s == "eps") {
+                ba_residual_mode_ = 2;
+            } else {
+                ba_residual_mode_ = 0;
+            }
         }
+    }
+    if (config["optimizer"]["ba_marginalize"]) {
+        ba_marginalize_ = config["optimizer"]["ba_marginalize"].as<bool>();
     }
 
     // 点云处理参数
@@ -715,7 +725,8 @@ void LidarMap::buildSamePlaneAssociations() {
          << " pairwise_equiv=" << pairwise_equiv
          << " ratio=" << (pairwise_equiv > 0 ? static_cast<double>(associations.size()) / pairwise_equiv : 0.0)
          << " mean_sigma_Gamma=" << mean_sg
-         << " residual_mode=" << ba_residual_mode_;
+         << " residual_mode=" << ba_residual_mode_
+         << " ba_marginalize=" << (ba_marginalize_ ? 1 : 0);
 }
 
 bool LidarMap::saveMapPointCloud() {
