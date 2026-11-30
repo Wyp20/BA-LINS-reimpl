@@ -106,7 +106,9 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
     options.trust_region_strategy_type = ceres::LEVENBERG_MARQUARDT;
     options.linear_solver_type         = ceres::SPARSE_NORMAL_CHOLESKY;
     options.max_num_iterations         = first_num_iterations;
-    options.num_threads                = 8;
+    // Keep Ceres on ≤2 threads so bag eval does not saturate the machine
+    // (was 8; with TBB association that produced ~20× CPU / ~2100%).
+    options.num_threads = 2;
 
     // 状态参数
     addStateParameters(problem, statedatalist);
