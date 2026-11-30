@@ -33,6 +33,8 @@
 #include <pcl/io/pcd_io.h>
 
 #include <Eigen/Dense>
+
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <unordered_set>
@@ -509,10 +511,20 @@ bool LidarMap::updateLidarFeaturesInMap() {
     stat_average_features_ = std::accumulate(frame_features.begin(), frame_features.end(), 0.0) / keyframes_.size();
 
     stat_update_feature_timecost_ = timecost.costInMillisecond();
+    // Per-ref F2F plane counts (index 0..n-2); helps separate F2F fail vs BA KF gate.
+    std::string f2f_hist;
+    for (size_t i = 0; i + 1 < frame_features.size(); ++i) {
+        if (i) {
+            f2f_hist += ",";
+        }
+        f2f_hist += std::to_string(frame_features[i]);
+    }
     LOGI << "Find the newest " << stat_newest_features_ << " featureas and average " << stat_average_features_
-         << " features at " << Logging::doubleData(keyframes_.back()->stamp()) << ", "
+         << " features at " << Logging::doubleData(keyframes_.back()->stamp())
+         << " omega=" << keyframes_.back()->angularVelocity().norm() << ", "
          << "update map cost " << stat_update_feature_timecost_ << " ms"
-         << ", BA associations " << cur_frame->samePlaneAssociations().size();
+         << ", BA associations " << cur_frame->samePlaneAssociations().size()
+         << " f2f_planes=[" << f2f_hist << "]";
 
     return true;
 }
@@ -532,6 +544,13 @@ void LidarMap::buildSamePlaneAssociations() {
 
     associations.resize(points_size);
 
+    // H3: count why BA associations die (esp. high-|ω| turn).
+    std::atomic<int> n_fail_few_kf{0};
+    std::atomic<int> n_fail_inlier{0};
+    std::atomic<int> n_ok{0};
+    std::atomic<long long> sum_pre_kf{0};
+    std::atomic<long long> sum_f2f_plane_hits{0};
+
     auto build_function = [&](const tbb::blocked_range<size_t> &range) {
         for (size_t k = range.begin(); k != range.end(); ++k) {
             auto assoc = std::make_shared<SamePlaneAssociation>();
@@ -539,6 +558,7 @@ void LidarMap::buildSamePlaneAssociations() {
 
             // Observations from older keyframes (successful F2F plane matches)
             std::vector<double> thicknesses;
+            int f2f_plane_hits = 0;
             for (size_t i = 0; i + 1 < keyframes_.size(); ++i) {
                 auto ref_frame = keyframes_[i];
                 if (k >= ref_frame->features().size()) {
@@ -551,6 +571,7 @@ void LidarMap::buildSamePlaneAssociations() {
                 if (feature->nearestPoints().empty()) {
                     continue;
                 }
+                ++f2f_plane_hits;
 
                 // Paper §V.E / Table VI: 2nd-NN best; ba_neighbor_index<0 ⇒ all five NNs.
                 const auto &nn = feature->nearestPoints();
@@ -579,6 +600,7 @@ void LidarMap::buildSamePlaneAssociations() {
                 }
                 thicknesses.push_back(feature->planeThickness());
             }
+            sum_f2f_plane_hits.fetch_add(f2f_plane_hits, std::memory_order_relaxed);
 
             // Latest keyframe source point
             SamePlanePoint cur_obs;
@@ -590,14 +612,17 @@ void LidarMap::buildSamePlaneAssociations() {
             cur_obs.plane_thickness = 0.0;
             assoc->points.push_back(cur_obs);
 
-            // Require ≥5 unique keyframes (paper), not merely ≥5 points.
+            // Paper §IV.C: need more than three same-plane points after cull.
+            // With 2nd-NN (1 obs/KF), that is unique KFs ≥ kMinSamePlanePoints (default 4).
             std::unordered_set<size_t> unique_kfs;
             for (const auto &obs : assoc->points) {
                 unique_kfs.insert(obs.keyframe_index);
             }
+            sum_pre_kf.fetch_add(static_cast<long long>(unique_kfs.size()), std::memory_order_relaxed);
             if (static_cast<int>(unique_kfs.size()) < kMinSamePlanePoints) {
                 assoc->valid = false;
                 associations[k] = assoc;
+                n_fail_few_kf.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
 
@@ -667,6 +692,11 @@ void LidarMap::buildSamePlaneAssociations() {
                 inlier_kfs.insert(obs.keyframe_index);
             }
             assoc->valid = static_cast<int>(inlier_kfs.size()) >= kMinSamePlanePoints;
+            if (!assoc->valid) {
+                n_fail_inlier.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                n_ok.fetch_add(1, std::memory_order_relaxed);
+            }
             if (assoc->valid) {
                 // Refit plane on inliers only, then freeze for the factor.
                 std::vector<Vector3d> inlier_w;
@@ -723,6 +753,16 @@ void LidarMap::buildSamePlaneAssociations() {
         }
     }
     associations.swap(valid);
+
+    // H3 funnel: F2F plane hits → KF gate → 3σ inlier gate → valid BA assoc.
+    const double inv_pts = (points_size > 0) ? (1.0 / static_cast<double>(points_size)) : 0.0;
+    const int n_older    = std::max(static_cast<int>(keyframes_.size()) - 1, 1);
+    LOGI << "H3 BA funnel t=" << Logging::doubleData(cur_frame->stamp())
+         << " omega=" << cur_frame->angularVelocity().norm() << " pts=" << points_size
+         << " mean_f2f_plane_kfs=" << (sum_f2f_plane_hits.load() * inv_pts)
+         << "/" << n_older << " mean_pre_unique_kf=" << (sum_pre_kf.load() * inv_pts)
+         << " fail_few_kf=" << n_fail_few_kf.load() << " fail_inlier=" << n_fail_inlier.load()
+         << " ok=" << n_ok.load() << " min_kf=" << kMinSamePlanePoints;
 
     // H3 / Fig.13: BA measurement count should be ~1 order below pairwise F2F.
     int pairwise_equiv = 0;

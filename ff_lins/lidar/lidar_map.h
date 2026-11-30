@@ -99,7 +99,9 @@ public:
     }
 
     // Minimum keyframes (incl. latest) for a valid BA association (paper: ≥5).
-    static constexpr int kMinSamePlanePoints = 5;
+    // Paper §IV.C: "more than three" same-plane points after outlier cull → ≥4.
+    // Prior tip used 5 (stricter); that amplified high-|ω| BA collapse (H3).
+    static constexpr int kMinSamePlanePoints = 4;
 
 private:
     int findFeaturesInMap(ikd_Tree::KD_TREE<PointType>::Ptr ikdtree, LidarFrame::Ptr ref_frame,
