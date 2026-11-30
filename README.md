@@ -1,6 +1,11 @@
-# BA-LINS
+# BA-LINS-reimpl (unofficial reproduction)
 
-Frame-to-Frame Bundle Adjustment for LiDAR-Inertial Navigation (arXiv:2401.11491), implemented on top of the improved FF-LINS tree from [Wyp20/LIO](https://github.com/Wyp20/LIO) (`src/FF-LINS`).
+> **Disclaimer:** This is an **unofficial reimplementation / reproduction** of the BA-LINS method described in arXiv:2401.11491. It is **not** released by the paper authors (i2Nav / Wuhan University) and is **not** an official BA-LINS codebase.
+
+Built on the improved FF-LINS package in [Wyp20/LIO](https://github.com/Wyp20/LIO) (`src/FF-LINS`), following:
+
+- Hailiang Tang et al., [*BA-LINS: A Frame-to-Frame Bundle Adjustment for LiDAR-Inertial Navigation*](https://arxiv.org/abs/2401.11491), 2024.
+- Hailiang Tang et al., [*FF-LINS*](https://github.com/i2Nav-WHU/FF-LINS) (official FF-LINS; our base is the improved tree under Wyp20/LIO).
 
 中文说明见下文。
 
@@ -28,20 +33,19 @@ sudo apt install ros-noetic-desktop-full libeigen3-dev libgoogle-glog-dev \
   libtbb-dev libyaml-cpp-dev libpcl-dev
 
 # Ceres >= 2.1 (system apt is 1.14 — use a local install, e.g. ~/.local)
-# livox_ros_driver in the same catkin workspace
+# Overlay or build livox_ros_driver (e.g. source ~/ws_livox/devel/setup.bash)
 ```
 
 ## Build
 
 ```bash
 mkdir -p ~/BA-LINS_ws/src
-# this repository should live at ~/BA-LINS_ws/src/BA-LINS
 cd ~/BA-LINS_ws/src
-# ensure livox_ros_driver is present, e.g.:
-# ln -s /home/wyp/ws_livox/src/livox_ros_driver .   # adjust path
+git clone git@github.com:Wyp20/BA-LINS-reimpl.git BA-LINS
 
 cd ~/BA-LINS_ws
 source /opt/ros/noetic/setup.bash
+# if needed: source ~/ws_livox/devel/setup.bash
 catkin_make -j$(nproc) -DCMAKE_BUILD_TYPE=Release \
   -DCeres_DIR=$HOME/.local/lib/cmake/Ceres
 ```
@@ -73,6 +77,8 @@ LiDAR-Inertial State Estimator," IEEE RA-L, 2023.
 
 ## 中文
 
-本仓库在改进版 FF-LINS 上实现 BA-LINS 论文中的同平面多帧关联、平面厚度 BA 残差与自适应协方差，并与 IMU 预积分在滑动窗口因子图中紧耦合。
+**声明：** 本仓库是对 BA-LINS 论文方法的**非官方复现**，基于 [Wyp20/LIO](https://github.com/Wyp20/LIO) 中改进版 FF-LINS（`src/FF-LINS`），**不是**论文原作者的官方代码发布。
+
+实现内容包括同平面多帧关联、平面厚度 BA 残差与自适应协方差，并与 IMU 预积分在滑动窗口因子图中紧耦合。
 
 构建与运行命令见上文。评估序列为 R3LIVE `hku_main_building`，指标为端到端位置误差（该序列无完整位姿真值）。

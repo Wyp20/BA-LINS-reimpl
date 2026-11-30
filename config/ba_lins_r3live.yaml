@@ -21,10 +21,10 @@ optimizer:
     optimize_point_to_plane_std: 0.1
     optimize_window_size: 10
 
-    # BA-LINS options
+    # BA-LINS options (hybrid: BA + pairwise is more robust on long sequences)
     use_lidar_ba: true
-    use_pairwise_lidar_factor: false
-    ba_min_adaptive_std: 0.01
+    use_pairwise_lidar_factor: true
+    ba_min_adaptive_std: 0.05
 
     optimize_estimate_lidar_extrinsic: true
     optimize_estimate_lidar_td: true

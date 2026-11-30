@@ -561,8 +561,13 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
         }
     }
 
-    // Optional pairwise F2F factors (FF-LINS baseline / ablation)
-    if (lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa()) {
+    // Pairwise F2F factors: FF-LINS baseline, ablation, or safety when the
+    // window is too short for ≥5-frame BA associations / BA returned nothing.
+    const bool need_pairwise =
+        lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
+        residual_block.empty() ||
+        lidar_map_->keyframes().size() < static_cast<size_t>(lidar::LidarMap::kMinSamePlanePoints);
+    if (need_pairwise) {
         for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
             auto ref_frame = lidar_map_->keyframes()[i];
 
