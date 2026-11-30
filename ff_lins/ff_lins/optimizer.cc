@@ -412,10 +412,22 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
         }
     }
 
-    // Paper: BA replaces pairwise once associations exist (no complementary double-count).
-    const bool marg_pairwise =
+    // Match addLidarFactors paper-replace / complement-ablation policy.
+    const bool marg_force_pw =
         lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
         cur_frame->samePlaneAssociations().empty();
+    const bool marg_complement =
+        lidar_map_->useLidarBa() && lidar_map_->baComplementPairwise() &&
+        !cur_frame->samePlaneAssociations().empty();
+    const bool marg_pairwise = marg_force_pw || marg_complement;
+    std::unordered_set<size_t> marg_ba_covered;
+    if (marg_complement) {
+        for (const auto &assoc : cur_frame->samePlaneAssociations()) {
+            if (assoc && assoc->valid) {
+                marg_ba_covered.insert(assoc->source_point_index);
+            }
+        }
+    }
     if (marg_pairwise) {
         for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
             auto ref_frame = lidar_map_->keyframes()[i];
@@ -430,6 +442,9 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
                 const auto &features     = ref_frame->features();
                 const auto &points_lidar = cur_frame->pointCloudLidar()->points;
                 for (size_t k = 0; k < features.size(); k++) {
+                    if (marg_complement && marg_ba_covered.count(k)) {
+                        continue;
+                    }
                     const auto &feature = features[k];
                     if (!feature || (feature->featureType() != lidar::LidarFeature::FEATURE_PLANE) ||
                         feature->isOutlier()) {
@@ -602,10 +617,24 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
 
     const size_t num_ba_residuals = residual_block.size();
 
-    // Paper: BA replaces pairwise once BA factors exist (bootstrap with pairwise if empty).
-    const bool need_pairwise =
+    // Paper mainline: BA replaces pairwise once BA factors exist.
+    // Ablation ba_complement_pairwise: also add pairwise for uncovered points only.
+    const bool force_all_pairwise =
         lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
         (lidar_map_->useLidarBa() && residual_block.empty());
+    const bool complement =
+        lidar_map_->useLidarBa() && lidar_map_->baComplementPairwise() && !residual_block.empty();
+    const bool need_pairwise = force_all_pairwise || complement;
+
+    std::unordered_set<size_t> ba_covered;
+    if (complement) {
+        for (const auto &assoc : cur_frame->samePlaneAssociations()) {
+            if (assoc && assoc->valid) {
+                ba_covered.insert(assoc->source_point_index);
+            }
+        }
+    }
+
     if (need_pairwise) {
         for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
             auto ref_frame = lidar_map_->keyframes()[i];
@@ -621,6 +650,9 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
 
             const auto &features = ref_frame->features();
             for (size_t k = 0; k < features.size(); k++) {
+                if (complement && ba_covered.count(k)) {
+                    continue; // already has multi-state BA
+                }
                 const auto &feature = features[k];
                 if (!feature || (feature->featureType() != lidar::LidarFeature::FEATURE_PLANE) || feature->isOutlier()) {
                     continue;
@@ -641,7 +673,7 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
     LOGI << "Lidar factors: BA=" << num_ba_residuals
          << " pairwise=" << (residual_block.size() - num_ba_residuals)
          << " total=" << residual_block.size()
-         << " (Fig.13 target: BA≪pairwise)";
+         << (complement ? " [complement ablation]" : " [paper replace]");
 
     if (is_use_prior_ && optimize_estimate_lidar_extrinsic_) {
         // 对外参添加先验

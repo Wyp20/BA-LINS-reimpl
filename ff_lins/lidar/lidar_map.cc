@@ -78,6 +78,9 @@ LidarMap::LidarMap(const string &configfile, const string &outputpath) {
     if (config["optimizer"]["ba_marginalize"]) {
         ba_marginalize_ = config["optimizer"]["ba_marginalize"].as<bool>();
     }
+    if (config["optimizer"]["ba_complement_pairwise"]) {
+        ba_complement_pairwise_ = config["optimizer"]["ba_complement_pairwise"].as<bool>();
+    }
 
     // 点云处理参数
 

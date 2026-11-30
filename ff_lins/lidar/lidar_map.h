@@ -94,6 +94,10 @@ public:
         return ba_marginalize_;
     }
 
+    bool baComplementPairwise() const {
+        return ba_complement_pairwise_;
+    }
+
     // Minimum keyframes (incl. latest) for a valid BA association (paper: ≥5).
     static constexpr int kMinSamePlanePoints = 5;
 
@@ -143,6 +147,9 @@ private:
     int ba_residual_mode_{0};
     // If false, BA factors are window-only (not marginalized) — H4 probe.
     bool ba_marginalize_{true};
+    // Ablation only (not paper): keep pairwise for points without a BA association.
+    // Paper mainline replaces pairwise once BA exists (this flag false).
+    bool ba_complement_pairwise_{false};
 
     size_t window_size_;
 
