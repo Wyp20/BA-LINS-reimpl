@@ -86,6 +86,11 @@ public:
         return use_pairwise_lidar_factor_;
     }
 
+    // 0 = Γ, 1 = √Γ (see BaResidualMode).
+    int baResidualMode() const {
+        return ba_residual_mode_;
+    }
+
     // Minimum keyframes (incl. latest) for a valid BA association (paper: ≥5).
     static constexpr int kMinSamePlanePoints = 5;
 
@@ -126,11 +131,13 @@ private:
     int point_filter_num_;
     bool use_lidar_ba_{true};
     bool use_pairwise_lidar_factor_{false}; // paper: BA replaces pairwise
-    // Floor for σ_Γ (residual Γ has units m²). ~1e-6 ≈ σ_ε~0.03 m.
+    // Floor for σ_Γ (m²). Soft only — do not clamp BA info to pairwise 0.1 m.
     double ba_min_adaptive_std_{1e-6};
     // Paper ablation (Table VI): 2nd nearest neighbor works best (0-based index 1).
     // Set to -1 to use all five neighbors per keyframe (stronger plane, heavier factor).
     int ba_neighbor_index_{1};
+    // 0 = Γ/σ_Γ, 1 = √Γ/√σ_Γ (default; route diagnosis H1).
+    int ba_residual_mode_{1};
 
     size_t window_size_;
 

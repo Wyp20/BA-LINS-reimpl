@@ -335,42 +335,78 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
 
     auto loss_function = std::make_shared<ceres::HuberLoss>(1.0);
 
-    // BA-LINS per-point factors that touch marginalized keyframe(s)
+    // BA-LINS scalar Γ factors that involve the marginalized keyframe(s)
     if (lidar_map_->useLidarBa()) {
         for (const auto &assoc : cur_frame->samePlaneAssociations()) {
             if (!assoc || !assoc->valid ||
                 static_cast<int>(assoc->points.size()) < lidar::LidarMap::kMinSamePlanePoints) {
                 continue;
             }
-            const double sg        = std::max(assoc->adaptive_std, 1e-4);
-            double sigma_eps       = std::pow(sg * sg / 2.0, 0.25);
-            sigma_eps              = std::max(sigma_eps, 0.1);
+            bool touches_marg = false;
             for (const auto &obs : assoc->points) {
                 if (obs.keyframe_index >= lidar_map_->keyframes().size()) {
                     continue;
                 }
                 auto kf = lidar_map_->keyframes()[obs.keyframe_index];
-                if (kf->stamp() > last_time + MISC::MINIMUM_TIME_INTERVAL) {
-                    continue; // only drop factors that depend on marginalized pose
+                if (kf->stamp() <= last_time + MISC::MINIMUM_TIME_INTERVAL) {
+                    touches_marg = true;
+                    break;
                 }
+            }
+            if (!touches_marg) {
+                continue;
+            }
+
+            std::vector<Vector3d> points_lidar, vels, omegas;
+            std::vector<double> tds;
+            std::vector<int> pose_index;
+            std::vector<double *> pose_blocks;
+            std::unordered_map<size_t, int> kf_to_slot;
+            std::vector<int> drop_set;
+            bool ok = true;
+            for (const auto &obs : assoc->points) {
+                if (obs.keyframe_index >= lidar_map_->keyframes().size()) {
+                    ok = false;
+                    break;
+                }
+                auto kf         = lidar_map_->keyframes()[obs.keyframe_index];
                 int state_index = getStateDataIndex(timelist, kf->stamp());
                 if (state_index < 0) {
-                    continue;
+                    ok = false;
+                    break;
                 }
-                auto factor = std::make_shared<LidarBaFactor>(obs.point_lidar, obs.velocity, obs.omega,
-                                                              obs.time_delay, assoc->unit_normal,
-                                                              assoc->norm_inverse, sigma_eps);
-                auto residual = std::make_shared<ResidualBlockInfo>(
-                    factor, loss_function,
-                    std::vector<double *>{statedatalist[state_index].pose, extrinsic_b_l_, &extrinsic_b_l_[7]},
-                    std::vector<int>{0});
-                marginalization_info->addResidualBlockInfo(residual);
+                auto it = kf_to_slot.find(obs.keyframe_index);
+                if (it == kf_to_slot.end()) {
+                    int slot = static_cast<int>(pose_blocks.size());
+                    it       = kf_to_slot.emplace(obs.keyframe_index, slot).first;
+                    pose_blocks.push_back(statedatalist[state_index].pose);
+                    if (kf->stamp() <= last_time + MISC::MINIMUM_TIME_INTERVAL) {
+                        drop_set.push_back(slot);
+                    }
+                }
+                pose_index.push_back(it->second);
+                points_lidar.push_back(obs.point_lidar);
+                vels.push_back(obs.velocity);
+                omegas.push_back(obs.omega);
+                tds.push_back(obs.time_delay);
             }
+            if (!ok || drop_set.empty() ||
+                static_cast<int>(kf_to_slot.size()) < lidar::LidarMap::kMinSamePlanePoints) {
+                continue;
+            }
+            const auto mode = (lidar_map_->baResidualMode() == 0) ? BaResidualMode::Gamma : BaResidualMode::SqrtGamma;
+            auto factor = std::make_shared<LidarBaFactor>(points_lidar, pose_index, vels, omegas, tds,
+                                                          pose_blocks.size(), assoc->adaptive_std, mode);
+            std::vector<double *> parameter_blocks = pose_blocks;
+            parameter_blocks.push_back(extrinsic_b_l_);
+            parameter_blocks.push_back(&extrinsic_b_l_[7]);
+            auto residual =
+                std::make_shared<ResidualBlockInfo>(factor, loss_function, parameter_blocks, drop_set);
+            marginalization_info->addResidualBlockInfo(residual);
         }
     }
 
-    // Match addLidarFactors: pairwise only for ablation / non-BA / BA bootstrap.
-    // When BA associations exist, do not double-count pairwise into the prior.
+    // Paper: BA replaces pairwise once associations exist (no complementary double-count).
     const bool marg_pairwise =
         lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
         cur_frame->samePlaneAssociations().empty();
@@ -496,8 +532,9 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
 
     auto cur_frame = lidar_map_->keyframes().back();
 
-    // BA-LINS: per-point residuals to a plane fixed at association (shared n,d).
-    // Minimizes Σ ε² (= N·Γ) with always-active Jacobian and per-point χ²/Huber.
+    // BA-LINS: scalar plane-thickness Γ = (1/N) Σ ε² with PCA plane re-fit each
+    // Evaluate (paper eqs. 9–13). Relative multi-state constraint — do NOT freeze
+    // world (n,d) at association (that becomes absolute-like and drives yaw drift).
     if (lidar_map_->useLidarBa()) {
         const auto &associations = cur_frame->samePlaneAssociations();
         for (const auto &assoc : associations) {
@@ -505,40 +542,56 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
                 static_cast<int>(assoc->points.size()) < lidar::LidarMap::kMinSamePlanePoints) {
                 continue;
             }
-            const double sg  = std::max(assoc->adaptive_std, 1e-4);
-            double sigma_eps = std::pow(sg * sg / 2.0, 0.25);
-            sigma_eps        = std::max(sigma_eps, 0.1);
 
-            std::unordered_set<size_t> kfs;
-            for (const auto &obs : assoc->points) {
-                kfs.insert(obs.keyframe_index);
-            }
-            if (static_cast<int>(kfs.size()) < lidar::LidarMap::kMinSamePlanePoints) {
-                continue;
-            }
+            std::vector<Vector3d> points_lidar, vels, omegas;
+            std::vector<double> tds;
+            std::vector<int> pose_index;
+            std::vector<double *> pose_blocks;
+            std::unordered_map<size_t, int> kf_to_slot;
+            points_lidar.reserve(assoc->points.size());
 
+            bool ok = true;
             for (const auto &obs : assoc->points) {
                 if (obs.keyframe_index >= lidar_map_->keyframes().size()) {
-                    continue;
+                    ok = false;
+                    break;
                 }
                 auto kf         = lidar_map_->keyframes()[obs.keyframe_index];
                 int state_index = getStateDataIndex(timelist, kf->stamp());
                 if (state_index < 0) {
-                    continue;
+                    ok = false;
+                    break;
                 }
-                auto *factor =
-                    new LidarBaFactor(obs.point_lidar, obs.velocity, obs.omega, obs.time_delay,
-                                      assoc->unit_normal, assoc->norm_inverse, sigma_eps);
-                auto residual_block_id = problem.AddResidualBlock(
-                    factor, loss_function, statedatalist[state_index].pose, extrinsic_b_l_, &extrinsic_b_l_[7]);
-                residual_block.emplace_back(residual_block_id, nullptr);
+                auto it = kf_to_slot.find(obs.keyframe_index);
+                if (it == kf_to_slot.end()) {
+                    it = kf_to_slot.emplace(obs.keyframe_index, static_cast<int>(pose_blocks.size())).first;
+                    pose_blocks.push_back(statedatalist[state_index].pose);
+                }
+                pose_index.push_back(it->second);
+                points_lidar.push_back(obs.point_lidar);
+                vels.push_back(obs.velocity);
+                omegas.push_back(obs.omega);
+                tds.push_back(obs.time_delay);
             }
+            if (!ok || static_cast<int>(kf_to_slot.size()) < lidar::LidarMap::kMinSamePlanePoints) {
+                continue;
+            }
+
+            const auto mode = (lidar_map_->baResidualMode() == 0) ? BaResidualMode::Gamma : BaResidualMode::SqrtGamma;
+            auto *factor =
+                new LidarBaFactor(points_lidar, pose_index, vels, omegas, tds, pose_blocks.size(),
+                                  assoc->adaptive_std, mode);
+            std::vector<double *> parameter_blocks = pose_blocks;
+            parameter_blocks.push_back(extrinsic_b_l_);
+            parameter_blocks.push_back(&extrinsic_b_l_[7]);
+            auto residual_block_id = problem.AddResidualBlock(factor, loss_function, parameter_blocks);
+            residual_block.emplace_back(residual_block_id, nullptr);
         }
     }
 
-    // Pairwise F2F: FF-LINS baseline / ablation. Paper BA-LINS replaces pairwise
-    // once BA associations exist; keep pairwise only while the window is too
-    // short or BA produced no factors (bootstrap).
+    const size_t num_ba_residuals = residual_block.size();
+
+    // Paper: BA replaces pairwise once BA factors exist (bootstrap with pairwise if empty).
     const bool need_pairwise =
         lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
         (lidar_map_->useLidarBa() && residual_block.empty());
@@ -574,6 +627,11 @@ LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isuseker
         }
     }
 
+    LOGI << "Lidar factors: BA=" << num_ba_residuals
+         << " pairwise=" << (residual_block.size() - num_ba_residuals)
+         << " total=" << residual_block.size()
+         << " (Fig.13 target: BA≪pairwise)";
+
     if (is_use_prior_ && optimize_estimate_lidar_extrinsic_) {
         // 对外参添加先验
         auto pose_factor = new ImuPosePriorFactor(extrinsic_lidar_prior_, extrinsic_lidar_prior_std_);
@@ -607,7 +665,7 @@ void Optimizer::addImuFactors(ceres::Problem &problem, deque<StateData> &stateda
 }
 
 ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, LidarResiduals &residual_ids) {
-    static double chi2_threshold = 3.841; // 0.05, 1-DoF (pairwise and per-point BA)
+    static double chi2_threshold = 3.841; // 0.05, 1-DoF (pairwise point-to-plane)
 
     size_t residual_size = residual_ids.size();
     ResidualOutliers outlier_ids(residual_size);
@@ -617,6 +675,13 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
             const auto &residual_id = residual_ids[k].first;
             const auto &feature     = residual_ids[k].second;
 
+            // BA thickness residual Γ/σ_Γ is not unit-Gaussian point-to-plane;
+            // skip χ² (feature == nullptr). Robustness: association 3σ + Huber.
+            if (!feature) {
+                outlier_ids[k] = std::make_pair(residual_id, false);
+                continue;
+            }
+
             vector<double *> parameter_blocks;
             problem.GetParameterBlocksForResidualBlock(residual_id, &parameter_blocks);
             const ceres::CostFunction *cost_function = problem.GetCostFunctionForResidualBlock(residual_id);
@@ -625,7 +690,7 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
             cost_function->Evaluate(parameter_blocks.data(), &residual, nullptr);
 
             bool is_outlier = (residual * residual) > chi2_threshold;
-            if (is_outlier && feature) {
+            if (is_outlier) {
                 feature->setOutlier();
             }
             outlier_ids[k] = std::make_pair(residual_id, is_outlier);

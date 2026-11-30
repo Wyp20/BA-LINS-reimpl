@@ -59,6 +59,15 @@ LidarMap::LidarMap(const string &configfile, const string &outputpath) {
     if (config["optimizer"]["ba_neighbor_index"]) {
         ba_neighbor_index_ = config["optimizer"]["ba_neighbor_index"].as<int>();
     }
+    if (config["optimizer"]["ba_residual_mode"]) {
+        // string "sqrt_gamma"|"gamma" or int 0/1
+        try {
+            ba_residual_mode_ = config["optimizer"]["ba_residual_mode"].as<int>();
+        } catch (...) {
+            const auto s = config["optimizer"]["ba_residual_mode"].as<std::string>();
+            ba_residual_mode_ = (s == "gamma" || s == "Gamma") ? 0 : 1;
+        }
+    }
 
     // 点云处理参数
 
@@ -504,6 +513,7 @@ void LidarMap::buildSamePlaneAssociations() {
     auto build_function = [&](const tbb::blocked_range<size_t> &range) {
         for (size_t k = range.begin(); k != range.end(); ++k) {
             auto assoc = std::make_shared<SamePlaneAssociation>();
+            assoc->source_point_index = k;
 
             // Observations from older keyframes (successful F2F plane matches)
             std::vector<double> thicknesses;
@@ -569,27 +579,34 @@ void LidarMap::buildSamePlaneAssociations() {
                 continue;
             }
 
-            // Adaptive covariance of residual Γ (eq. 14): Σ_Γ = mean(Γ_i²), i ≠ latest.
-            // Floor keeps Σ away from 0; do NOT use pairwise σ_ε=0.1 in eq.(7) here —
-            // that forces σ_Γ≈0.014 and kills adaptivity (local Γ ≪ 0.01 after voxel filter).
-            // LidarBaFactor also caps sqrt_info at 1e4 (σ_Γ >= 1e-4).
-            const double sigma_floor = std::max(ba_min_adaptive_std_, 1e-4);
+            // Adaptive Σ_Γ (eq. 14): sample variance of local Γ_i (i ≠ latest).
+            // Prior RMS mean(Γ_i²) treated non-zero mean thickness as noise — too large.
+            const double sigma_floor = std::max(ba_min_adaptive_std_, 1e-8);
             double sigma             = sigma_floor;
-            if (!thicknesses.empty()) {
-                double sum_sq = 0.0;
+            if (thicknesses.size() >= 2) {
+                double mean_g = 0.0;
                 for (double g : thicknesses) {
-                    sum_sq += g * g;
+                    mean_g += g;
                 }
-                double cov = sum_sq / static_cast<double>(thicknesses.size());
-                sigma      = std::sqrt(std::max(cov, sigma_floor * sigma_floor));
+                mean_g /= static_cast<double>(thicknesses.size());
+                double var = 0.0;
+                for (double g : thicknesses) {
+                    const double dg = g - mean_g;
+                    var += dg * dg;
+                }
+                var /= static_cast<double>(thicknesses.size() - 1); // sample variance
+                sigma = std::sqrt(std::max(var, sigma_floor * sigma_floor));
+            } else if (thicknesses.size() == 1) {
+                // Single sample: fall back to |Γ| as scale (non-zero thickness).
+                sigma = std::max(std::abs(thicknesses[0]), sigma_floor);
             }
             assoc->adaptive_std = sigma;
 
-            // Outlier culling (§IV.C): σ_ε from Σ_Γ = 2 (σ_ε²)²  =>  σ_ε = (Σ_Γ/2)^{1/4}
+            // Outlier culling (§IV.C): Σ_Γ = 2 σ_ε⁴  =>  σ_ε = (Σ_Γ/2)^{1/4}
+            // Do NOT floor with pairwise 0.1 m — that kills BA adaptivity (H2).
             double sigma_gamma_sq = sigma * sigma;
             double sigma_eps      = std::pow(std::max(sigma_gamma_sq / 2.0, 1e-16), 0.25);
-            // Match factor ε floor (pairwise point-to-plane STD)
-            sigma_eps = std::max(sigma_eps, point_to_plane_std_);
+            sigma_eps             = std::max(sigma_eps, 1e-3);
 
             std::vector<Vector3d> points_w;
             points_w.reserve(assoc->points.size());
@@ -662,14 +679,10 @@ void LidarMap::buildSamePlaneAssociations() {
                     n_w = -n_w;
                     d_w = -d_w;
                 }
+                // Store association-time plane for diagnostics only; the scalar
+                // Γ factor re-fits (n,d) each Evaluate (relative constraint).
                 assoc->unit_normal  = n_w;
                 assoc->norm_inverse = d_w;
-                // Drop near-horizontal BA planes: they do not constrain yaw and,
-                // with fixed-world (n,d), biased d injects large z drift (seen in
-                // hybrid full-run dz≈7 m). Pairwise still uses ground features.
-                if (std::abs(n_w.z()) > 0.7) {
-                    assoc->valid = false;
-                }
             }
             associations[k] = assoc;
         }
@@ -685,6 +698,28 @@ void LidarMap::buildSamePlaneAssociations() {
         }
     }
     associations.swap(valid);
+
+    // H3 / Fig.13: BA measurement count should be ~1 order below pairwise F2F.
+    int pairwise_equiv = 0;
+    for (size_t i = 0; i + 1 < keyframes_.size(); ++i) {
+        for (const auto &feature : keyframes_[i]->features()) {
+            if (feature && feature->featureType() == LidarFeature::FEATURE_PLANE && !feature->isOutlier()) {
+                ++pairwise_equiv;
+            }
+        }
+    }
+    double mean_sg = 0.0;
+    for (const auto &a : associations) {
+        mean_sg += a->adaptive_std;
+    }
+    if (!associations.empty()) {
+        mean_sg /= static_cast<double>(associations.size());
+    }
+    LOGI << "BA meas count: associations=" << associations.size()
+         << " pairwise_equiv=" << pairwise_equiv
+         << " ratio=" << (pairwise_equiv > 0 ? static_cast<double>(associations.size()) / pairwise_equiv : 0.0)
+         << " mean_sigma_Gamma=" << mean_sg
+         << " residual_mode=" << ba_residual_mode_;
 }
 
 bool LidarMap::saveMapPointCloud() {

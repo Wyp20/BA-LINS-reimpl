@@ -1,8 +1,9 @@
 /*
- * BA-LINS: one point-to-plane residual against a plane fixed at association.
- * An association with N same-plane points becomes N independent factors that
- * share (n,d). This matches minimizing thickness Σ ε² while allowing per-point
- * Huber / χ² (paper two-step outlier culling).
+ * BA-LINS multi-state plane-thickness factor (paper eqs. 9–13).
+ * Residual options (route diagnosis H1):
+ *   - Gamma:     r = Γ / σ_Γ
+ *   - SqrtGamma: r = √Γ / √σ_Γ  (same cost scale Γ/σ_Γ, better conditioning)
+ * Plane (n,d) is re-fit by PCA each Evaluate (relative F2F BA — not frozen).
  */
 
 #ifndef LIDAR_BA_FACTOR_H
@@ -12,21 +13,39 @@
 
 #include <ceres/ceres.h>
 
-class LidarBaFactor : public ceres::SizedCostFunction<1, 7, 7, 1> {
+#include <vector>
+
+enum class BaResidualMode {
+    Gamma     = 0,
+    SqrtGamma = 1,
+};
+
+class LidarBaFactor : public ceres::CostFunction {
 public:
-    LidarBaFactor(const Vector3d &point_lidar, const Vector3d &vel, const Vector3d &omega, double td_ref,
-                  const Vector3d &unit_normal, double norm_inverse, double sigma_eps);
+    LidarBaFactor(const std::vector<Vector3d> &points_lidar, const std::vector<int> &pose_index,
+                  const std::vector<Vector3d> &vel, const std::vector<Vector3d> &omega,
+                  const std::vector<double> &td_ref, size_t num_poses, double sigma_gamma,
+                  BaResidualMode mode = BaResidualMode::SqrtGamma);
+
+    LidarBaFactor(const std::vector<Vector3d> &points_lidar, const std::vector<Vector3d> &vel,
+                  const std::vector<Vector3d> &omega, const std::vector<double> &td_ref, double sigma_gamma,
+                  BaResidualMode mode = BaResidualMode::SqrtGamma);
 
     bool Evaluate(double const *const *parameters, double *residuals, double **jacobians) const override;
 
 private:
-    Vector3d point_lidar_;
-    Vector3d vel_;
-    Vector3d omega_;
-    double td_ref_{0.0};
-    Vector3d unit_normal_;
-    double norm_inverse_{0.0};
-    double sqrt_info_{1.0};
+    void initParameterBlocks();
+    void setWeight(double sigma_gamma);
+
+    std::vector<Vector3d> points_lidar_;
+    std::vector<int> pose_index_;
+    std::vector<Vector3d> vel_;
+    std::vector<Vector3d> omega_;
+    std::vector<double> td_ref_;
+    BaResidualMode mode_{BaResidualMode::SqrtGamma};
+    double sqrt_info_{1.0}; // multiplies Γ or √Γ depending on mode
+    size_t num_poses_{0};
+    size_t num_points_{0};
 };
 
 #endif

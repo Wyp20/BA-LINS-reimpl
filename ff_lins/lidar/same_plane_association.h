@@ -30,12 +30,12 @@ struct SamePlanePoint {
 struct SamePlaneAssociation {
     typedef std::shared_ptr<SamePlaneAssociation> Ptr;
 
+    size_t source_point_index{0};       // index into latest keyframe point cloud
     std::vector<SamePlanePoint> points; // includes latest keyframe point
-    double adaptive_std{0.1};           // σ_Γ from eq. (14)
-    // Plane fixed at association time (world frame). Re-fitting inside Evaluate
-    // absorbs pose error into (n,d) and nullifies χ² / yaw constraints.
+    double adaptive_std{0.1};           // σ_Γ sample-std of local Γ_i (eq. 14)
+    // Association-time plane (diagnostic / outlier cull only). Factor re-fits each Evaluate.
     Vector3d unit_normal{Vector3d::UnitZ()};
-    double norm_inverse{0.0}; // d in nᵀp + d = 0
+    double norm_inverse{0.0};
     bool valid{false};
 
     size_t size() const {
