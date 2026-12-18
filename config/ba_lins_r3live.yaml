@@ -26,12 +26,11 @@ optimizer:
     use_lidar_ba: true
     use_pairwise_lidar_factor: false
     # Seed cur pose from nearest-KF F2F before multi-KF BA assoc.
-    # Empirically ~cm/0.1° — does not restore old-KF F2F at sharp turns (FOV).
     ba_assoc_pose_refine: false
-    # Extra σ_Γ floor (m²); code also floors with √2 σ_ε² from point_to_plane_std.
-    ba_min_adaptive_std: 1.0e-5
-    # Table VI: 2nd nearest neighbor (0-based index 1)
-    ba_neighbor_index: 1
+    # Eq. 7: sqrt(2) * (0.02 m)^2, minimum thickness STD in m².
+    ba_min_adaptive_std: 5.65685425e-4
+    # Section IV.C selects the closest point in each five-point neighborhood.
+    ba_neighbor_index: 0
     ba_residual_mode: gamma
 
     optimize_estimate_lidar_extrinsic: true
@@ -51,13 +50,9 @@ lidar:
     plane_estimation_threshold: 0.1
     is_save_pointcloud: false
     minimum_keyframe_translation: 0.4
-    # FF default 10°. Always-on or ω-gated 5° restores turn F2F/yaw on 120s but
-    # full-bag e2e regresses (~13–14 m). Keep 10° for Table-II e2e tip.
     minimum_keyframe_rotation_deg: 10.0
-    # ba_kf_rot_omega_thresh: 0.5
-    # ba_kf_rot_high_omega_deg: 5.0
 
-
+    # Quaternion order: x, y, z, w. Body axes: forward, right, down.
     q_b_l: [1, 0, 0, 0]
     t_b_l: [0.04165, -0.02326, 0.0284]
 

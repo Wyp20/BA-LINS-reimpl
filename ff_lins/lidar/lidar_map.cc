@@ -30,16 +30,18 @@
 #include <tbb/tbb.h>
 #include <yaml-cpp/yaml.h>
 
-#include <pcl/filters/random_sample.h>
 #include <pcl/io/pcd_io.h>
 
 #include <Eigen/Dense>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <iterator>
 #include <limits>
 #include <numeric>
+#include <random>
 #include <unordered_set>
 #include <vector>
 
@@ -602,12 +604,13 @@ bool LidarMap::addNewPointCloudToMap(PointCloudPtr map_pointcloud) {
     // 可视化点云
     PointCloudCommon::pointCloudProjection(marginalized_frame_->pose(), marginalized_frame_->pointCloudMapFull(),
                                            map_pointcloud);
-    marginalized_frame_ = nullptr;
-
-    // 保存点云地图
     if (is_save_pointcloud_ && !map_pointcloud->empty()) {
-        *saved_pointcloud_ += *map_pointcloud;
+        // Sample before accumulation so the global map never holds every raw scan.
+        std::mt19937 generator(marginalized_frame_->id());
+        std::sample(map_pointcloud->begin(), map_pointcloud->end(), std::back_inserter(*saved_pointcloud_),
+                    map_pointcloud->size() / 10, generator);
     }
+    marginalized_frame_ = nullptr;
 
     return true;
 }
@@ -795,10 +798,7 @@ void LidarMap::buildSamePlaneAssociations() {
                 continue;
             }
 
-            // Adaptive Σ_Γ (paper eq. 14 OCR): Σ_Γ = 1/(N-1) Σ_{i≠latest} Γ_i²
-            // (= second moment / RMS² of local thicknesses). Sample-variance-about-mean
-            // was tried and collapsed σ→~1e-3, over-weighting √Γ → Z blow-up on 120s.
-            // Soft floor only; do NOT clamp association σ_ε to pairwise 0.1 m.
+            // Eq. 14 averages squared local thicknesses over reference frames only.
             const double sigma_floor = std::max(ba_min_adaptive_std_, 1e-6);
             double sigma             = sigma_floor;
             if (!thicknesses.empty()) {
@@ -867,7 +867,7 @@ void LidarMap::buildSamePlaneAssociations() {
                 n_ok.fetch_add(1, std::memory_order_relaxed);
             }
             if (assoc->valid) {
-                // Refit plane on inliers only, then freeze for the factor.
+                // Diagnostic plane only. The BA factor refits it at every evaluation.
                 std::vector<Vector3d> inlier_w;
                 inlier_w.reserve(assoc->points.size());
                 for (const auto &obs : assoc->points) {
@@ -900,9 +900,7 @@ void LidarMap::buildSamePlaneAssociations() {
                 // Γ factor re-fits (n,d) each Evaluate (relative constraint).
                 assoc->unit_normal  = n_w;
                 assoc->norm_inverse = d_w;
-                // During high-|ω| only: inflate floor σ_Γ so χ² leftovers cannot
-                // steer yaw/Z. Always-on ×3 looked good on 120s but undid yaw on
-                // the full bag (unstable) — gate by |ω|.
+                // Optional downweighting of horizontal planes during fast turns.
                 if (ba_floor_std_scale_ > 1.0 && std::fabs(n_w.z()) >= ba_floor_nz_thresh_ &&
                     cur_frame->angularVelocity().norm() >= ba_floor_omega_thresh_) {
                     assoc->adaptive_std *= ba_floor_std_scale_;
@@ -982,26 +980,12 @@ void LidarMap::buildSamePlaneAssociations() {
 }
 
 bool LidarMap::saveMapPointCloud() {
-    if (is_save_pointcloud_) {
-        LOGW << "Start to save pcd file";
-
-        // 随机降采样 1/10
-        pcl::RandomSample<PointType> random_sample;
-        random_sample.setSample(saved_pointcloud_->size() / 10);
-
-        PointCloud downsampled;
-        random_sample.setInputCloud(saved_pointcloud_);
-        random_sample.filter(downsampled);
-
-        LOGW << "Total " << downsampled.size() << " downsampled points";
-
-        if (!downsampled.empty()) {
-            pcl::PCDWriter pcd_writer;
-            pcd_writer.writeBinaryCompressed(pcd_file_, downsampled);
-        }
+    if (!is_save_pointcloud_ || saved_pointcloud_->empty()) {
+        return false;
     }
-
-    return is_save_pointcloud_;
+    LOGI << "Saving " << saved_pointcloud_->size() << " map points to " << pcd_file_;
+    pcl::PCDWriter writer;
+    return writer.writeBinaryCompressed(pcd_file_, *saved_pointcloud_) == 0;
 }
 
 const vector<double> &LidarMap::statisticParameters() {

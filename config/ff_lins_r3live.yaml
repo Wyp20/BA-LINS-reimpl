@@ -1,11 +1,11 @@
 # FF_LINS融合定位算法配置文件
 
 # 结果输出路径
-outputpath: "path"
+outputpath: "/data/r3live/hku_main_building/ff_lins_output"
 is_make_outputdir: true
 
 # 是否开启可视化
-is_use_visualization: true
+is_use_visualization: false
 
 # IMU噪声建模参数
 imu:
@@ -24,9 +24,8 @@ imu:
 optimizer:
     optimize_point_to_plane_std: 0.1 # 点到面观测协方差, m
     optimize_window_size: 10 # 滑动窗口大小
-    use_lidar_ba: true
-    use_pairwise_lidar_factor: false
-    ba_min_adaptive_std: 0.01
+    use_lidar_ba: false
+    use_pairwise_lidar_factor: true
 
     optimize_estimate_lidar_extrinsic: true # 是否估计雷达和IMU的外参
     optimize_estimate_lidar_td: true # 是否估计雷达和IMU之间的时间间隔
@@ -47,6 +46,7 @@ lidar:
     plane_estimation_threshold: 0.1 # 平面拟合最大点到面距离, m
     is_save_pointcloud: false # 保存点云地图
     minimum_keyframe_translation: 0.4 # 关键帧选择最小距离
+    minimum_keyframe_rotation_deg: 10.0
 
     # 雷达IMU外参 Pb = q_b_l * Pl + t_b_l
     # q (x, y, z, w)
