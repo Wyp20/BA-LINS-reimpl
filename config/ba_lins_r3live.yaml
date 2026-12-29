@@ -1,4 +1,5 @@
-# BA-LINS configuration for R3LIVE (Livox Avia + BMI088)
+# BA-LINS (reproduction) — R3LIVE Livox Avia + BMI088
+# Paper target on hku_main_building: BA-LINS e2e 0.65 m (FF-LINS 1.20 m)
 
 outputpath: "/data/r3live/hku_main_building/ba_lins_output"
 is_make_outputdir: true
@@ -21,17 +22,23 @@ optimizer:
     optimize_point_to_plane_std: 0.1
     optimize_window_size: 10
 
-    # BA-LINS options (hybrid: BA + pairwise is more robust on long sequences)
+    # Paper mode: BA replaces pairwise once associations exist
     use_lidar_ba: true
-    use_pairwise_lidar_factor: true
-    ba_min_adaptive_std: 0.05
+    use_pairwise_lidar_factor: false
+    # Seed cur pose from nearest-KF F2F before multi-KF BA assoc.
+    ba_assoc_pose_refine: false
+    # Eq. 7: sqrt(2) * (0.02 m)^2, minimum thickness STD in m².
+    ba_min_adaptive_std: 5.65685425e-4
+    # Section IV.C selects the closest point in each five-point neighborhood.
+    ba_neighbor_index: 0
+    ba_residual_mode: gamma
 
     optimize_estimate_lidar_extrinsic: true
     optimize_estimate_lidar_td: true
     optimize_lidar_extrinsic_accurate: false
 
 lidar:
-    lidar_type: 1 # Livox
+    lidar_type: 1
 
     scan_line: 6
     point_filter_num: 10
@@ -43,8 +50,9 @@ lidar:
     plane_estimation_threshold: 0.1
     is_save_pointcloud: false
     minimum_keyframe_translation: 0.4
+    minimum_keyframe_rotation_deg: 10.0
 
-    # R3LIVE / Livox Avia default extrinsic (same as FF-LINS r3live config)
+    # Quaternion order: x, y, z, w. Body axes: forward, right, down.
     q_b_l: [1, 0, 0, 0]
     t_b_l: [0.04165, -0.02326, 0.0284]
 

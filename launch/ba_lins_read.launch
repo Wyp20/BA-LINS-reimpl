@@ -2,7 +2,7 @@
     <arg name="configfile" default="$(find ba_lins)/config/ba_lins_r3live.yaml"/>
     <arg name="bagfile" default=""/>
 
-    <node name="ba_lins_node" pkg="ba_lins" type="ba_lins_ros" output="screen">
+    <node name="ba_lins_node" pkg="ba_lins" type="ba_lins_ros" output="screen" required="true">
         <param name="imu_topic" value="/livox/imu"/>
         <param name="lidar_topic" value="/livox/lidar"/>
         <param name="configfile" value="$(arg configfile)"/>
