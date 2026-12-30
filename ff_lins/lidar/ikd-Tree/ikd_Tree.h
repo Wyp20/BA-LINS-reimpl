@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -24,7 +25,6 @@ namespace ikd_Tree {
 #define Multi_Thread_Rebuild_Point_Num 1500
 #define DOWNSAMPLE_SWITCH true
 #define ForceRebuildPercentage 0.2
-#define Q_LEN 1000000
 
 struct ikdTree_PointType {
     float x, y, z;
@@ -53,22 +53,6 @@ enum delete_point_storage_set {
     NOT_RECORD,
     DELETE_POINTS_REC,
     MULTI_THREAD_REC,
-};
-
-template <typename T> class MANUAL_Q {
-private:
-    int head = 0, tail = 0, counter = 0;
-    T q[Q_LEN];
-    bool is_empty;
-
-public:
-    void pop();
-    T front();
-    T back();
-    void clear();
-    void push(T op);
-    bool empty();
-    int size();
 };
 
 template <typename PointType> class KD_TREE {
@@ -207,8 +191,8 @@ private:
     std::thread rebuild_thread;
     std::mutex termination_flag_mutex_lock, rebuild_ptr_mutex_lock, working_flag_mutex, search_flag_mutex;
     std::mutex rebuild_logger_mutex_lock, points_deleted_rebuild_mutex_lock;
-    // queue<Operation_Logger_Type> Rebuild_Logger;
-    MANUAL_Q<Operation_Logger_Type> Rebuild_Logger;
+    // Static keyframe trees never enqueue updates. Allocate storage as rebuilds receive operations.
+    std::deque<Operation_Logger_Type> Rebuild_Logger;
     PointVector Rebuild_PCL_Storage;
     KD_TREE_NODE **Rebuild_Ptr = nullptr;
     int search_mutex_counter   = 0;

@@ -1,7 +1,7 @@
 <launch>
-    <arg name="configfile" default="$(find ba_lins)/config/ff_lins_r3live.yaml"/>
+    <arg name="configfile" default="$(find ff_lins)/config/ff_lins_r3live.yaml"/>
     <arg name="bagfile" default=""/>
-    <include file="$(find ba_lins)/launch/ba_lins_read.launch">
+    <include file="$(find ff_lins)/launch/ba_lins_read.launch">
         <arg name="configfile" value="$(arg configfile)"/>
         <arg name="bagfile" value="$(arg bagfile)"/>
     </include>

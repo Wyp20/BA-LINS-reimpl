@@ -152,8 +152,8 @@ private:
     double lidar_frame_dt_;
     double minimum_keyframe_translation_;
     int point_filter_num_;
-    bool use_lidar_ba_{true};
-    bool use_pairwise_lidar_factor_{false}; // paper: BA replaces pairwise
+    bool use_lidar_ba_{false};
+    bool use_pairwise_lidar_factor_{true};
     // Seed cur pose from nearest-KF F2F before multi-KF BA association.
     bool ba_assoc_pose_refine_{true};
     // Floor for σ_Γ (m²). Soft only — do not clamp BA info to pairwise 0.1 m.

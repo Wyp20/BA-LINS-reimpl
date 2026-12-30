@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(ba_lins)
+project(ff_lins)
 
 ## Build Options
 
@@ -29,11 +29,11 @@ add_subdirectory(ff_lins)
 
 find_package(catkin REQUIRED COMPONENTS
     roscpp std_msgs sensor_msgs nav_msgs geometry_msgs
-    pcl_conversions rosbag tf2_ros livox_ros_driver)
+    pcl_conversions rosbag tf2_ros)
 catkin_package(
     LIBRARIES
     CATKIN_DEPENDS roscpp std_msgs sensor_msgs nav_msgs geometry_msgs
-                   pcl_conversions rosbag tf2_ros livox_ros_driver)
+                   pcl_conversions rosbag tf2_ros)
 include_directories(
     ${catkin_INCLUDE_DIRS})
 
@@ -45,6 +45,15 @@ add_executable(${PROJECT_NAME}_ros
     ROS/fusion.cc
     ROS/lidar/lidar_converter.cc
     ROS/lidar/lidar_viewer_rviz.cc)
+
+option(FF_LINS_WITH_LIVOX "Enable Livox CustomMsg input for R3LIVE" OFF)
+if(FF_LINS_WITH_LIVOX)
+    find_package(livox_ros_driver REQUIRED)
+    target_include_directories(${PROJECT_NAME}_ros PRIVATE ${livox_ros_driver_INCLUDE_DIRS})
+    add_dependencies(${PROJECT_NAME}_ros ${livox_ros_driver_EXPORTED_TARGETS})
+else()
+    target_compile_definitions(${PROJECT_NAME}_ros PRIVATE DISABLE_LIVOX)
+endif()
 
 add_dependencies(${PROJECT_NAME}_ros ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 target_link_libraries(${PROJECT_NAME}_ros

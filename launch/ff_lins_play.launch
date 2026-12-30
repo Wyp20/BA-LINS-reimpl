@@ -1,6 +1,6 @@
 <launch>
-    <arg name="configfile" default="$(find ba_lins)/config/ff_lins_r3live.yaml"/>
-    <include file="$(find ba_lins)/launch/ba_lins_play.launch">
+    <arg name="configfile" default="$(find ff_lins)/config/ff_lins_r3live.yaml"/>
+    <include file="$(find ff_lins)/launch/ba_lins_play.launch">
         <arg name="configfile" value="$(arg configfile)"/>
     </include>
 </launch>

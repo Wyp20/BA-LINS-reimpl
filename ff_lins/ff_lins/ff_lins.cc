@@ -30,6 +30,24 @@
 #include "lidar/pointcloud.h"
 
 #include <yaml-cpp/yaml.h>
+#include <fstream>
+
+// Optional offline replay stream: time, FLU position, point count (5 doubles), FLU xyz (float).
+static void recordScan(const lidar::LidarFrame::Ptr &frame, const PointCloudPtr &cloud) {
+    const char *path = std::getenv("LINS_SCAN_STREAM");
+    if (!path || !*path || !frame || !cloud || cloud->empty()) return;
+    std::ofstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.open(path, std::ios::binary | std::ios::app);
+    const auto pose = frame->pose();
+    const double header[] = {frame->stamp(), pose.t.x(), -pose.t.y(), -pose.t.z(), double(cloud->size())};
+    out.write(reinterpret_cast<const char *>(header), sizeof(header));
+    for (const auto &p : cloud->points) {
+        Eigen::Vector3f xyz = (pose.R * p.getVector3fMap().cast<double>() + pose.t).cast<float>();
+        xyz.tail<2>() *= -1;
+        out.write(reinterpret_cast<const char *>(xyz.data()), 3 * sizeof(float));
+    }
+}
 
 LINS::LINS(const string &configfile, const string &outputpath, lidar::LidarViewer::Ptr lidar_viewer) {
     // 初始状态
@@ -238,7 +256,7 @@ void LINS::runFusion() {
             if (result == 1) {
                 // Snapshot full undistorted scan before merge appends non-keyframes.
                 PointCloudPtr scan_full_copy;
-                if (is_use_visualization_ && lidar_frame->pointCloudMapFull() &&
+                if ((is_use_visualization_ || std::getenv("LINS_SCAN_STREAM")) && lidar_frame->pointCloudMapFull() &&
                     !lidar_frame->pointCloudMapFull()->empty()) {
                     scan_full_copy.reset(new PointCloud(*lidar_frame->pointCloudMapFull()));
                 }
@@ -262,6 +280,7 @@ void LINS::runFusion() {
             } else if (result == 0) {
                 // 非关键帧累积
                 lidar_nonkeyframes_.push_back(lidar_frame);
+                recordScan(lidar_frame, lidar_frame->pointCloudMapFull());
                 if (is_use_visualization_) {
                     publishDenseRegisteredCloud(lidar_frame);
                 }
@@ -273,6 +292,7 @@ void LINS::runFusion() {
 
             // 优化求解
             linsOptimizationProcessing();
+            recordScan(pending_dense_frame_, pending_dense_scan_);
 
             // 更新窗口内状态
             auto state = Preintegration::stateFromData(statedatalist_.back(), preintegration_options_);
@@ -499,7 +519,7 @@ void LINS::addNewLidarFrameTimeNode(LidarFrame::Ptr frame, bool is_add_node) {
     Vector3d omega(0, 0, 0);
     auto preintegration    = preintegrationlist_.back();
     const auto &imu_buffer = preintegration->imuBuffer();
-    size_t start_index     = static_cast<size_t>((preintegration->deltaTime() - lidar_frame_dt_ * 0.5) / imudatadt_);
+    size_t start_index     = static_cast<size_t>(std::max(0.0, preintegration->deltaTime() - lidar_frame_dt_ * 0.5) / imudatadt_);
     double dt              = 0;
     for (size_t k = start_index; k < imu_buffer.size(); k++) {
         const auto &imu = imu_buffer[k];
@@ -507,7 +527,7 @@ void LINS::addNewLidarFrameTimeNode(LidarFrame::Ptr frame, bool is_add_node) {
         dt += imu.dt;
     }
     // 补偿零偏
-    omega = omega / dt - state.bg;
+    if (dt > 0) omega = omega / dt - state.bg;
     frame->setAngularVelocity(omega);
 }
 

@@ -2,7 +2,11 @@
 
 本项目基于改进版 FF-LINS，复现 BA-LINS 的多关键帧共面关联、平面厚度残差和自适应协方差。两种算法共用 IMU 预积分、滑动窗口边缘化先验和在线外参及时延标定。[论文](https://arxiv.org/abs/2401.11491) · [复现报告](results/hku_main_building.md) · [实验数据](results/hku_main_building.csv)
 
-**Unofficial reproduction** based on [Wyp20/LIO](https://github.com/Wyp20/LIO). The original authors maintain [FF-LINS](https://github.com/i2Nav-WHU/FF-LINS). This repository uses the ROS package name `ba_lins` and retains the `ff_lins/` source tree.
+**Unofficial reproduction** based on [Wyp20/LIO](https://github.com/Wyp20/LIO). The original authors maintain [FF-LINS](https://github.com/i2Nav-WHU/FF-LINS). This repository uses the ROS package name `ff_lins` and retains the `ff_lins/` source tree.
+
+## LIO 集成
+
+本仓库作为 [LIO](https://github.com/Wyp20/LIO) 的 `src/FF-LINS` 子模块，默认编译 PointCloud2 输入。下方 R3LIVE 实验需要开启 `FF_LINS_WITH_LIVOX`。点云、CSV 和复现报告对应历史版本 [284c75c](https://github.com/Wyp20/BA-LINS-reimpl/tree/284c75c)。复用报告中的命令时，将 ROS 包名 `ba_lins` 改为 `ff_lins`，保留 launch 文件名。
 
 ## 点云对比 · R3LIVE hku_main_building
 
@@ -31,7 +35,7 @@ git clone https://github.com/Wyp20/BA-LINS-reimpl.git BA-LINS
 cd ~/BA-LINS_ws
 source /opt/ros/noetic/setup.bash
 source ~/ws_livox/devel/setup.bash
-catkin_make -j4 -DCMAKE_BUILD_TYPE=Release -DCeres_DIR="$HOME/.local/lib/cmake/Ceres"
+catkin_make -j4 -DFF_LINS_WITH_LIVOX=ON -DCMAKE_BUILD_TYPE=Release -DCeres_DIR="$HOME/.local/lib/cmake/Ceres"
 ```
 
 ## 离线运行 · Run
@@ -44,11 +48,11 @@ export LD_LIBRARY_PATH="$HOME/.local/lib:$LD_LIBRARY_PATH"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 TBB_NUM_THREADS=2
 bag=/data/r3live/hku_main_building/hku_main_building.bag
 
-roslaunch ba_lins ff_lins_read.launch bagfile:="$bag"
-roslaunch ba_lins ba_lins_read.launch bagfile:="$bag"
+roslaunch ff_lins ff_lins_read.launch bagfile:="$bag"
+roslaunch ff_lins ba_lins_read.launch bagfile:="$bag"
 ```
 
-两个入口共用 `ba_lins_ros`，分别加载 FF 与 BA 配置。可用 `configfile:=/absolute/path/to/config.yaml` 覆盖默认值。在线订阅使用 `ff_lins_play.launch` 或 `ba_lins_play.launch`。
+两个入口共用 `ff_lins_ros`，分别加载 FF 与 BA 配置。可用 `configfile:=/absolute/path/to/config.yaml` 覆盖默认值。在线订阅使用 `ff_lins_play.launch` 或 `ba_lins_play.launch`。
 
 每次运行在 `outputpath/T时间戳/` 下生成 `trajectory.csv`（空白分隔，列为 `t x y z qx qy qz qw`）、`lidar_extrinsic.txt`、`lidar_statistic.txt` 和 `LINS_IMU_ERR.bin`。完整日志采集、批量评估和雅可比检查命令见[复现步骤](results/hku_main_building.md#从源码复测)。
 

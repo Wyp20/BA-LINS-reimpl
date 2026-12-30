@@ -238,8 +238,9 @@ void MISC::redoInsMechanization(const IntegrationConfiguration &config, const In
 int MISC::isNeedInterpolation(const IMU &imu0, const IMU &imu1, double mid) {
     double time = mid;
 
-    // 靠近整秒
-    if (imu0.time < time && imu1.time > time) {
+    // getInsWindowIndex brackets time in [imu0.time, imu1.time).
+    // An exact match still needs the left sample as the integration boundary.
+    if (imu0.time <= time && imu1.time > time) {
         double dt = time - imu0.time;
 
         // 前一个历元接近

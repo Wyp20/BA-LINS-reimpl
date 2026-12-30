@@ -20,6 +20,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <ceres/covariance.h>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <stdexcept>
+
 #include "ff_lins/optimizer.h"
 
 #include "common/logging.h"
@@ -92,6 +98,34 @@ Optimizer::Optimizer(const string &configfile, std::shared_ptr<IntegrationParame
     LOGI << "Optimizer is constructed";
 }
 
+// PoseManifold uses additive world position and right-local rotation.
+static void exportMonteCarloPose(ceres::Problem &problem, double *pose, double time, int ba_count) {
+    const char *path = std::getenv("LINS_MC_POSES");
+    if (!path || !*path) {
+        return;
+    }
+    ceres::Covariance::Options options;
+    options.num_threads = 1;
+    ceres::Covariance covariance(options);
+    const std::vector<std::pair<const double *, const double *>> blocks{{pose, pose}};
+    double marginal[36];
+    if (!covariance.Compute(blocks, &problem) ||
+        !covariance.GetCovarianceBlockInTangentSpace(pose, pose, marginal)) {
+        throw std::runtime_error("Failed to compute Monte Carlo pose covariance");
+    }
+    std::ofstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.open(path, std::ios::app);
+    out << std::setprecision(17) << time << ',' << ba_count;
+    for (int i = 0; i < 7; ++i) {
+        out << ',' << pose[i];
+    }
+    for (double value : marginal) {
+        out << ',' << value;
+    }
+    out << std::endl;
+}
+
 bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &statedatalist,
                              deque<PreBasePtr> &preintegrationlist) {
     static int first_num_iterations  = 5;
@@ -111,7 +145,7 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
     options.linear_solver_type         = ceres::SPARSE_NORMAL_CHOLESKY;
     options.max_num_iterations         = first_num_iterations;
     // Keep BA reductions reproducible across runs. Point association still uses TBB.
-    options.num_threads = lidar_map_->useLidarBa() ? 1 : 2;
+    options.num_threads = 1;
 
     // 状态参数
     addStateParameters(problem, statedatalist);
@@ -256,6 +290,7 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
     }
 
     // 更新参数, 必须的
+    exportMonteCarloPose(problem, statedatalist.back().pose, timelist.back(), ba_total - ba_removed);
     updateParametersFromOptimizer(timelist, statedatalist);
 
     LOGI << "Optimization costs " << timecosts_[0] << " ms and " << timecosts_[1] << ", with iteration "
@@ -580,14 +615,22 @@ std::unique_ptr<ceres::CostFunction> Optimizer::buildBaFactor(
     vector<Vector3d> points, velocities, angular_velocities;
     vector<double> time_delays;
     vector<int> pose_indices;
-    std::unordered_map<size_t, int> pose_slots;
+    const size_t count = association->points.size();
+    points.reserve(count);
+    velocities.reserve(count);
+    angular_velocities.reserve(count);
+    time_delays.reserve(count);
+    pose_indices.reserve(count);
+    parameters.reserve(frames.size() + 2);
+    vector<int> pose_slots(frames.size(), -1);
     for (const auto &obs : association->points) {
         if (obs.keyframe_index >= frames.size()) {
             return nullptr;
         }
         // Multiple neighbors from one frame share a single Ceres pose block.
-        auto [slot, inserted] = pose_slots.try_emplace(obs.keyframe_index, static_cast<int>(parameters.size()));
-        if (inserted) {
+        int &slot = pose_slots[obs.keyframe_index];
+        if (slot < 0) {
+            slot = static_cast<int>(parameters.size());
             const int index = getStateDataIndex(timelist, frames[obs.keyframe_index]->stamp());
             if (index < 0) {
                 return nullptr;
@@ -595,10 +638,10 @@ std::unique_ptr<ceres::CostFunction> Optimizer::buildBaFactor(
             parameters.push_back(states[index].pose);
             // The first retained state is at index num_marg.
             if (static_cast<size_t>(index) < num_marg) {
-                drop_set.push_back(slot->second);
+                drop_set.push_back(slot);
             }
         }
-        pose_indices.push_back(slot->second);
+        pose_indices.push_back(slot);
         points.push_back(obs.point_lidar);
         velocities.push_back(obs.velocity);
         angular_velocities.push_back(obs.omega);
@@ -754,7 +797,7 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
             problem.GetParameterBlocksForResidualBlock(residual_id, &parameter_blocks);
             const ceres::CostFunction *cost_function = problem.GetCostFunctionForResidualBlock(residual_id);
 
-            // Pairwise / BA Γ/√Γ: 1-DoF χ² (thr 3.841). StackedEps: N-DoF χ² on ‖r‖².
+            // Pairwise / BA Γ/√Γ: 1-DoF χ² (thr 3.841). Vector blocks use their output dimension.
             // feature==nullptr marks BA blocks.
             const int nres = cost_function->num_residuals();
             std::vector<double> residuals(static_cast<size_t>(std::max(nres, 1)), 0.0);
@@ -767,7 +810,7 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
                     feature->setOutlier();
                 }
             } else {
-                // M3 stacked-ε: sum_i r_i² ~ χ²_N. Use χ²_{0.95,N} (table + Wilson–Hilferty).
+                // StackedEps uses N rows. Use χ²_{0.95,N} (table + Wilson–Hilferty).
                 double chi2 = 0.0;
                 for (int i = 0; i < nres; ++i) {
                     chi2 += residuals[static_cast<size_t>(i)] * residuals[static_cast<size_t>(i)];

@@ -28,7 +28,7 @@ echo "  cores=0,1  nice=19  OMP/Ceres≈2"
 
 # taskset 0,1 = two cores; nice 19 = lowest priority
 exec nice -n 19 taskset -c 0,1 \
-  roslaunch ba_lins ba_lins_read.launch \
+  roslaunch ff_lins ba_lins_read.launch \
     configfile:="${CONFIG}" \
     bagfile:="${BAG}" \
   2>&1 | tee "${LOG}"

@@ -160,7 +160,7 @@ void MarginalizationInfo::constructEquation() {
         num_threads = static_cast<int>(tbb::task_scheduler_init::default_num_threads());
 #endif
     }
-    if (factors_.size() < static_cast<size_t>(num_threads)) {
+    if (num_threads == 1 || factors_.size() < static_cast<size_t>(num_threads)) {
         for (const auto &factor : factors_) {
             constructSingleEquation(factor, H0_, b0_);
         }
@@ -205,32 +205,50 @@ void MarginalizationInfo::constructEquation() {
 
 void MarginalizationInfo::constructSingleEquation(const std::shared_ptr<ResidualBlockInfo> &factor, Eigen::MatrixXd &H0,
                                                   Eigen::VectorXd &b0) {
-    for (size_t i = 0; i < factor->parameterBlocks().size(); i++) {
-        int row0 = parameter_block_index_[parameters_ids_[reinterpret_cast<long>(factor->parameterBlocks()[i])]];
-        int rows = parameter_block_size_[parameters_ids_[reinterpret_cast<long>(factor->parameterBlocks()[i])]];
-        rows     = localSize(rows);
+    const auto &parameters = factor->parameterBlocks();
+    const auto &jacobians = factor->jacobians();
+    const auto &residuals = factor->residuals();
+    struct Block {
+        int offset;
+        int size;
+    };
+    std::vector<Block> blocks;
+    blocks.reserve(parameters.size());
+    for (auto *parameter : parameters) {
+        const auto id = parameters_ids_.at(reinterpret_cast<long>(parameter));
+        blocks.push_back({parameter_block_index_.at(id), localSize(parameter_block_size_.at(id))});
+    }
 
-        Eigen::MatrixXd jacobian_i = factor->jacobians()[i].leftCols(rows);
-        for (size_t j = i; j < factor->parameterBlocks().size(); ++j) {
-            int col0 = parameter_block_index_[parameters_ids_[reinterpret_cast<long>(factor->parameterBlocks()[j])]];
-            int cols = parameter_block_size_[parameters_ids_[reinterpret_cast<long>(factor->parameterBlocks()[j])]];
-            cols     = localSize(cols);
-
-            Eigen::MatrixXd jacobian_j = factor->jacobians()[j].leftCols(cols);
-
-            // H = J^T * J
-            Eigen::MatrixXd JTJ = jacobian_i.transpose() * jacobian_j;
-            if (i == j) {
-                // Hmm, Hrr
-                H0.block(row0, col0, rows, cols) += JTJ;
+    // Keep the column-major product order of the dense IMU and prior factors.
+    std::vector<Eigen::MatrixXd> dense;
+    if (residuals.size() != 1) {
+        dense.reserve(blocks.size());
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            dense.emplace_back(jacobians[i].leftCols(blocks[i].size));
+        }
+    }
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        const auto [row, rows] = blocks[i];
+        const auto Ji = jacobians[i].leftCols(rows);
+        for (size_t j = i; j < blocks.size(); ++j) {
+            const auto [col, cols] = blocks[j];
+            const auto Jj = jacobians[j].leftCols(cols);
+            auto block = H0.block(row, col, rows, cols);
+            if (residuals.size() == 1) {
+                // Scalar plane factors give a rank-one update for each pose pair.
+                block.noalias() += Ji.row(0).transpose() * Jj.row(0);
             } else {
-                // Hmr, Hrm = Hmr^T
-                H0.block(row0, col0, rows, cols) += JTJ;
-                H0.block(col0, row0, cols, rows) = H0.block(row0, col0, rows, cols).transpose();
+                block += (dense[i].transpose() * dense[j]).eval();
+            }
+            if (i != j) {
+                H0.block(col, row, cols, rows) = block.transpose();
             }
         }
-        // b = - J^T * e
-        b0.segment(row0, rows) -= jacobian_i.transpose() * factor->residuals();
+        if (residuals.size() == 1) {
+            b0.segment(row, rows) -= Ji.row(0).transpose() * residuals[0];
+        } else {
+            b0.segment(row, rows) -= dense[i].transpose() * residuals;
+        }
     }
 }
 

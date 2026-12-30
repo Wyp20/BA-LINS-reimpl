@@ -235,8 +235,8 @@ template <typename PointType> void KD_TREE<PointType>::multi_thread_rebuild() {
                 int tmp_counter = 0;
                 while (!Rebuild_Logger.empty()) {
                     Operation      = Rebuild_Logger.front();
-                    max_queue_size = std::max(max_queue_size, Rebuild_Logger.size());
-                    Rebuild_Logger.pop();
+                    max_queue_size = std::max(max_queue_size, static_cast<int>(Rebuild_Logger.size()));
+                    Rebuild_Logger.pop_front();
                     rebuild_logger_mutex_lock.unlock();
                     working_flag_mutex.unlock();
 
@@ -454,8 +454,8 @@ template <typename PointType> int KD_TREE<PointType>::addPoints(PointVector &Poi
                     if (rebuild_flag) {
                         rebuild_logger_mutex_lock.lock();
                         if (Downsample_Storage.size() > 0)
-                            Rebuild_Logger.push(operation_delete);
-                        Rebuild_Logger.push(operation);
+                            Rebuild_Logger.push_back(operation_delete);
+                        Rebuild_Logger.push_back(operation);
                         rebuild_logger_mutex_lock.unlock();
                     }
                     working_flag_mutex.unlock();
@@ -472,7 +472,7 @@ template <typename PointType> int KD_TREE<PointType>::addPoints(PointVector &Poi
                 Add_by_point(&Root_Node, PointToAdd[i], false, Root_Node->division_axis);
                 if (rebuild_flag) {
                     rebuild_logger_mutex_lock.lock();
-                    Rebuild_Logger.push(operation);
+                    Rebuild_Logger.push_back(operation);
                     rebuild_logger_mutex_lock.unlock();
                 }
                 working_flag_mutex.unlock();
@@ -494,7 +494,7 @@ template <typename PointType> void KD_TREE<PointType>::addPointBoxes(std::vector
             Add_by_range(&Root_Node, BoxPoints[i], false);
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(operation);
+                Rebuild_Logger.push_back(operation);
                 rebuild_logger_mutex_lock.unlock();
             }
             working_flag_mutex.unlock();
@@ -515,7 +515,7 @@ template <typename PointType> void KD_TREE<PointType>::deletePoints(PointVector 
             Delete_by_point(&Root_Node, PointToDel[i], false);
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(operation);
+                Rebuild_Logger.push_back(operation);
                 rebuild_logger_mutex_lock.unlock();
             }
             working_flag_mutex.unlock();
@@ -537,7 +537,7 @@ template <typename PointType> int KD_TREE<PointType>::deletePointBoxes(std::vect
             tmp_counter += Delete_by_range(&Root_Node, BoxPoints[i], false, false);
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(operation);
+                Rebuild_Logger.push_back(operation);
                 rebuild_logger_mutex_lock.unlock();
             }
             working_flag_mutex.unlock();
@@ -690,7 +690,7 @@ int KD_TREE<PointType>::Delete_by_range(KD_TREE_NODE **root, BoxPointType boxpoi
         tmp_counter += Delete_by_range(&((*root)->left_son_ptr), boxpoint, false, is_downsample);
         if (rebuild_flag) {
             rebuild_logger_mutex_lock.lock();
-            Rebuild_Logger.push(delete_box_log);
+            Rebuild_Logger.push_back(delete_box_log);
             rebuild_logger_mutex_lock.unlock();
         }
         working_flag_mutex.unlock();
@@ -702,7 +702,7 @@ int KD_TREE<PointType>::Delete_by_range(KD_TREE_NODE **root, BoxPointType boxpoi
         tmp_counter += Delete_by_range(&((*root)->right_son_ptr), boxpoint, false, is_downsample);
         if (rebuild_flag) {
             rebuild_logger_mutex_lock.lock();
-            Rebuild_Logger.push(delete_box_log);
+            Rebuild_Logger.push_back(delete_box_log);
             rebuild_logger_mutex_lock.unlock();
         }
         working_flag_mutex.unlock();
@@ -744,7 +744,7 @@ void KD_TREE<PointType>::Delete_by_point(KD_TREE_NODE **root, PointType point, b
             Delete_by_point(&(*root)->left_son_ptr, point, false);
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(delete_log);
+                Rebuild_Logger.push_back(delete_log);
                 rebuild_logger_mutex_lock.unlock();
             }
             working_flag_mutex.unlock();
@@ -757,7 +757,7 @@ void KD_TREE<PointType>::Delete_by_point(KD_TREE_NODE **root, PointType point, b
             Delete_by_point(&(*root)->right_son_ptr, point, false);
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(delete_log);
+                Rebuild_Logger.push_back(delete_log);
                 rebuild_logger_mutex_lock.unlock();
             }
             working_flag_mutex.unlock();
@@ -811,7 +811,7 @@ void KD_TREE<PointType>::Add_by_range(KD_TREE_NODE **root, BoxPointType boxpoint
         Add_by_range(&((*root)->left_son_ptr), boxpoint, false);
         if (rebuild_flag) {
             rebuild_logger_mutex_lock.lock();
-            Rebuild_Logger.push(add_box_log);
+            Rebuild_Logger.push_back(add_box_log);
             rebuild_logger_mutex_lock.unlock();
         }
         working_flag_mutex.unlock();
@@ -823,7 +823,7 @@ void KD_TREE<PointType>::Add_by_range(KD_TREE_NODE **root, BoxPointType boxpoint
         Add_by_range(&((*root)->right_son_ptr), boxpoint, false);
         if (rebuild_flag) {
             rebuild_logger_mutex_lock.lock();
-            Rebuild_Logger.push(add_box_log);
+            Rebuild_Logger.push_back(add_box_log);
             rebuild_logger_mutex_lock.unlock();
         }
         working_flag_mutex.unlock();
@@ -864,7 +864,7 @@ void KD_TREE<PointType>::Add_by_point(KD_TREE_NODE **root, PointType point, bool
             Add_by_point(&(*root)->left_son_ptr, point, false, (*root)->division_axis);
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(add_log);
+                Rebuild_Logger.push_back(add_log);
                 rebuild_logger_mutex_lock.unlock();
             }
             working_flag_mutex.unlock();
@@ -877,7 +877,7 @@ void KD_TREE<PointType>::Add_by_point(KD_TREE_NODE **root, PointType point, bool
             Add_by_point(&(*root)->right_son_ptr, point, false, (*root)->division_axis);
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(add_log);
+                Rebuild_Logger.push_back(add_log);
                 rebuild_logger_mutex_lock.unlock();
             }
             working_flag_mutex.unlock();
@@ -1174,7 +1174,7 @@ template <typename PointType> void KD_TREE<PointType>::Push_Down(KD_TREE_NODE *r
             root->left_son_ptr->need_push_down_to_right = true;
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(operation);
+                Rebuild_Logger.push_back(operation);
                 rebuild_logger_mutex_lock.unlock();
             }
             root->need_push_down_to_left = false;
@@ -1214,7 +1214,7 @@ template <typename PointType> void KD_TREE<PointType>::Push_Down(KD_TREE_NODE *r
             root->right_son_ptr->need_push_down_to_right = true;
             if (rebuild_flag) {
                 rebuild_logger_mutex_lock.lock();
-                Rebuild_Logger.push(operation);
+                Rebuild_Logger.push_back(operation);
                 rebuild_logger_mutex_lock.unlock();
             }
             root->need_push_down_to_right = false;
@@ -1457,51 +1457,6 @@ template <typename PointType> bool KD_TREE<PointType>::point_cmp_y(PointType a, 
 }
 template <typename PointType> bool KD_TREE<PointType>::point_cmp_z(PointType a, PointType b) {
     return a.z < b.z;
-}
-
-// manual queue
-template <typename T> void MANUAL_Q<T>::clear() {
-    head     = 0;
-    tail     = 0;
-    counter  = 0;
-    is_empty = true;
-    return;
-}
-
-template <typename T> void MANUAL_Q<T>::pop() {
-    if (counter == 0)
-        return;
-    head++;
-    head %= Q_LEN;
-    counter--;
-    if (counter == 0)
-        is_empty = true;
-    return;
-}
-
-template <typename T> T MANUAL_Q<T>::front() {
-    return q[head];
-}
-
-template <typename T> T MANUAL_Q<T>::back() {
-    return q[tail];
-}
-
-template <typename T> void MANUAL_Q<T>::push(T op) {
-    q[tail] = op;
-    counter++;
-    if (is_empty)
-        is_empty = false;
-    tail++;
-    tail %= Q_LEN;
-}
-
-template <typename T> bool MANUAL_Q<T>::empty() {
-    return is_empty;
-}
-
-template <typename T> int MANUAL_Q<T>::size() {
-    return counter;
 }
 
 template class KD_TREE<ikdTree_PointType>;

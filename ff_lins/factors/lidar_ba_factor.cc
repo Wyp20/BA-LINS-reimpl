@@ -3,6 +3,7 @@
 #include "common/rotation.h"
 
 #include <Eigen/Dense>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -45,6 +46,7 @@ void LidarBaFactor::initParameterBlocks() {
         set_num_residuals(1);
     }
     mutable_parameter_block_sizes()->clear();
+    mutable_parameter_block_sizes()->reserve(num_poses_ + 2);
     for (size_t i = 0; i < num_poses_; ++i) {
         mutable_parameter_block_sizes()->push_back(7);
     }
@@ -102,12 +104,22 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
     Quaterniond q_b_l(extrinsic[6], extrinsic[3], extrinsic[4], extrinsic[5]);
     Matrix3d R_b_l = q_b_l.toRotationMatrix();
 
-    std::vector<Matrix3d> R_w_b_list(num_poses_);
-    std::vector<Matrix3d> R_b_bb_list(num_poses_);
-    std::vector<Matrix3d> R_w_bb(num_poses_);
-    std::vector<Vector3d> t_w_bb(num_poses_);
-    std::vector<Vector3d> points_w(num_points_);
-    std::vector<Vector3d> p_b(num_points_);
+    // Ceres and outlier culling can evaluate different factors concurrently.
+    // Reuse scratch capacity on each worker, including for variable-length tracks.
+    thread_local std::vector<Matrix3d> R_w_b_list, R_b_bb_list, R_w_bb;
+    thread_local std::vector<Vector3d> points_w, p_b;
+    thread_local std::vector<double> eps;
+    // Deskew already used this delay. The correction is exactly identity at this
+    // linearization point, including when Ceres requests a time-delay derivative.
+    const bool aligned = std::all_of(td_ref_.begin(), td_ref_.end(), [td](double ref) { return td == ref; });
+    R_w_b_list.resize(num_poses_);
+    if (!aligned) {
+        R_b_bb_list.resize(num_poses_);
+        R_w_bb.resize(num_poses_);
+    }
+    points_w.resize(num_points_);
+    p_b.resize(num_points_);
+    eps.resize(num_points_);
 
     for (size_t i = 0; i < num_points_; ++i) {
         const size_t pi    = static_cast<size_t>(pose_index_[i]);
@@ -116,15 +128,19 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
         Quaterniond q_w_b(pose[6], pose[3], pose[4], pose[5]);
         Matrix3d R_w_b = q_w_b.toRotationMatrix();
         R_w_b_list[pi] = R_w_b;
+        p_b[i] = R_b_l * points_lidar_[i] + t_b_l;
+        if (aligned) {
+            points_w[i] = R_w_b * p_b[i] + t_w_b;
+            continue;
+        }
 
         const double dt = td - td_ref_[i];
         Matrix3d R_b_bb = Matrix3d::Identity() + Rotation::skewSymmetric(omega_[i] * dt);
         R_b_bb_list[pi] = R_b_bb;
         R_w_bb[pi]      = R_w_b * R_b_bb;
-        t_w_bb[pi]      = t_w_b + vel_[i] * dt;
+        const Vector3d t_w_bb = t_w_b + vel_[i] * dt;
 
-        p_b[i]      = R_b_l * points_lidar_[i] + t_b_l;
-        points_w[i] = R_w_bb[pi] * p_b[i] + t_w_bb[pi];
+        points_w[i] = R_w_bb[pi] * p_b[i] + t_w_bb;
     }
 
     auto zero_jacs = [&]() {
@@ -153,7 +169,6 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
         return true;
     }
 
-    std::vector<double> eps(num_points_);
     double gamma = 0.0;
     for (size_t i = 0; i < num_points_; ++i) {
         eps[i] = n_w.dot(points_w[i]) + d_w;
@@ -177,30 +192,35 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
 
     zero_jacs();
 
+    const auto &corrected_rotations = aligned ? R_w_b_list : R_w_bb;
+    auto corrected_point = [&](size_t i, size_t pi) -> Vector3d {
+        if (aligned) return p_b[i];
+        return R_b_bb_list[pi] * p_b[i];
+    };
+
     if (mode_ == BaResidualMode::StackedEps) {
-        // Omit ∂(n,d)/∂state (paper-style). Residual i depends analytically on pose of
-        // point i (+ extrinsic/td). Multi-state coupling enters via re-fit residual values.
+        using Rows = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
         for (size_t i = 0; i < num_points_; ++i) {
             const size_t pi = static_cast<size_t>(pose_index_[i]);
-            Eigen::Matrix<double, 1, 3> Jp = sqrt_info_ * n_w.transpose();
-            Vector3d p_bb                 = R_b_bb_list[pi] * p_b[i];
-
+            const Eigen::RowVector3d Jp = sqrt_info_ * n_w.transpose();
+            auto addRow = [&](size_t block, int width, const auto &row) {
+                Eigen::Map<Rows> jac(jacobians[block], num_residuals(), width);
+                jac.row(i) = row;
+            };
             if (jacobians[pi]) {
-                Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 7, Eigen::RowMajor>> jaco(
-                    jacobians[pi], num_residuals(), 7);
-                jaco.block<1, 3>(static_cast<int>(i), 0) = Jp;
-                jaco.block<1, 3>(static_cast<int>(i), 3) = -Jp * R_w_b_list[pi] * Rotation::skewSymmetric(p_bb);
+                const Vector3d p_bb = corrected_point(i, pi);
+                Eigen::Matrix<double, 1, 7> row;
+                row << Jp, -Jp * R_w_b_list[pi] * Rotation::skewSymmetric(p_bb), 0.0;
+                addRow(pi, 7, row);
             }
             if (jacobians[num_poses_]) {
-                Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, 7, Eigen::RowMajor>> jaco(
-                    jacobians[num_poses_], num_residuals(), 7);
-                jaco.block<1, 3>(static_cast<int>(i), 0) = Jp * R_w_bb[pi];
-                jaco.block<1, 3>(static_cast<int>(i), 3) =
-                    -Jp * R_w_bb[pi] * R_b_l * Rotation::skewSymmetric(points_lidar_[i]);
+                Eigen::Matrix<double, 1, 7> row;
+                row << Jp * corrected_rotations[pi], -Jp * corrected_rotations[pi] * R_b_l * Rotation::skewSymmetric(points_lidar_[i]), 0.0;
+                addRow(num_poses_, 7, row);
             }
             if (jacobians[num_poses_ + 1]) {
                 Vector3d dp_dtd = R_w_b_list[pi] * Rotation::skewSymmetric(omega_[i]) * p_b[i] + vel_[i];
-                jacobians[num_poses_ + 1][i] = (Jp * dp_dtd)(0);
+                addRow(num_poses_ + 1, 1, Jp * dp_dtd);
             }
         }
         return true;
@@ -221,7 +241,7 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
         }
         Eigen::Map<Eigen::Matrix<double, 1, 7, Eigen::RowMajor>> jaco(jacobians[pi]);
         Eigen::Matrix<double, 1, 3> Jp = (2.0 * inv_n * eps[i] * dres_dgamma) * n_w.transpose();
-        Vector3d p_bb                 = R_b_bb_list[pi] * p_b[i];
+        Vector3d p_bb                 = corrected_point(i, pi);
         jaco.block<1, 3>(0, 0) += Jp;
         jaco.block<1, 3>(0, 3) += -Jp * R_w_b_list[pi] * Rotation::skewSymmetric(p_bb);
     }
@@ -233,8 +253,8 @@ bool LidarBaFactor::Evaluate(double const *const *parameters, double *residuals,
         for (size_t i = 0; i < num_points_; ++i) {
             const size_t pi                = static_cast<size_t>(pose_index_[i]);
             Eigen::Matrix<double, 1, 3> Jp = (2.0 * inv_n * eps[i] * dres_dgamma) * n_w.transpose();
-            j_p += Jp * R_w_bb[pi];
-            j_r += -Jp * R_w_bb[pi] * R_b_l * Rotation::skewSymmetric(points_lidar_[i]);
+            j_p += Jp * corrected_rotations[pi];
+            j_r += -Jp * corrected_rotations[pi] * R_b_l * Rotation::skewSymmetric(points_lidar_[i]);
         }
         jaco.block<1, 3>(0, 0) = j_p;
         jaco.block<1, 3>(0, 3) = j_r;
